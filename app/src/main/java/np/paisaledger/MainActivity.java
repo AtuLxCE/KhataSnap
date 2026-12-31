@@ -987,7 +987,7 @@ public final class MainActivity extends Activity {
         entryDialog = new EntryEditor(this, colors, regularFont, strongFont, store,
             editing ? "Edit entry" : fromVoice ? "Voice entry" : smart != null ? "Smart entry" : "Add entry",
             parsed, oldNote, editing ? LocalDate.parse(existing.day()) : smart != null ? smart.date() : LocalDate.now(NEPAL),
-            editing ? existing.wallet() : suggestedWallet, heard, description, learnCategories, result -> {
+            editing ? existing.wallet() : suggestedWallet, heard, description, learnCategories, editing ? existing.id() : 0, result -> {
             String key = "";
             if (learnCategories && result.learnCategory()
                 && (parsed.kind() != result.kind() || !parsed.category().id().equals(result.category().id()))) {
@@ -1079,6 +1079,8 @@ public final class MainActivity extends Activity {
             "download", this::backupSettings), 8);
         place(body, settingsItem("Categories", "Edit names, choose icons, or add your own",
             "plus", this::categorySettings), 8);
+        place(body, settingsItem("Payment methods", "Add methods, edit names, or turn them off",
+            "wallet", this::paymentSettings), 8);
         rule(body, 16);
         String theme = appearance.label;
         if (appearance == Appearance.SYSTEM) theme += " · currently " + (colors.isDark() ? "Dark" : "Light");
@@ -1111,24 +1113,26 @@ public final class MainActivity extends Activity {
     }
 
     private void categorySettings() {
-        Dialog dialog = new Dialog(this);
-        LinearLayout body = settingsPanel(dialog, "Categories");
-        place(body, action("Add category", "plus", colors.ink(), colors.page(), this::addCategory), 12);
+        Dialog dialog = new Dialog(this, colors.isDark() ? R.style.AppThemeAmoled : R.style.AppTheme);
+        LinearLayout body = managementPanel(dialog, "Categories", this::addCategory);
         List<Category> categories = new ArrayList<>(Category.builtIns());
         categories.addAll(store.customCategories());
         for (Kind kind : Kind.values()) {
-            TextView heading = add(body, kind == Kind.EXPENSE ? "Expense" : "Income", 15, colors.muted(), true, 14);
+            TextView heading = add(body, kind == Kind.EXPENSE ? "Expense" : "Income", 13, colors.muted(), false, 20);
             ViewCompat.setAccessibilityHeading(heading, true);
             for (Category category : categories) {
-                if (category.kind() == kind) place(body, settingsItem(store.categoryLabel(category),
-                    category.isCustom() ? "Custom category · edit name and icon" : "Edit name and icon",
-                    store.categoryIcon(category), () -> categoryEditor(category)), 8);
+                if (category.kind() == kind) {
+                    place(body, managedChoice(store.categoryLabel(category),
+                        store.categoryIcon(category), store.categoryEnabled(category),
+                        checked -> store.setCategoryEnabled(category, checked), () -> categoryEditor(category)), 0);
+                    rule(body, 0);
+                }
             }
         }
-        place(body, settingsItem(store.categoryLabel(Category.OTHER), "Available for expense and income",
-            store.categoryIcon(Category.OTHER), () -> categoryEditor(Category.OTHER)), 12);
-        place(body, action("Done", null, colors.ink(), colors.page(), dialog::dismiss), 16);
-        showSettingsPanel(dialog, null);
+        place(body, managedChoice(store.categoryLabel(Category.OTHER),
+            store.categoryIcon(Category.OTHER), store.categoryEnabled(Category.OTHER),
+            checked -> store.setCategoryEnabled(Category.OTHER, checked), () -> categoryEditor(Category.OTHER)), 12);
+        showManagementPanel(dialog);
     }
 
     private void addCategory() { categoryEditor(null); }
@@ -1201,6 +1205,134 @@ public final class MainActivity extends Activity {
             }
         }), 12);
         place(body, action("Cancel", null, colors.surface(), colors.ink(), this::categorySettings), 8);
+        if (existing != null && existing.isCustom()) place(body, action("Delete category", "trash", colors.page(), colors.expense(), () ->
+            messagePanel("Delete " + store.categoryLabel(existing) + "?",
+                "This removes the category from future selections. Existing entries and their history are kept.", "Delete", () -> {
+                    store.deleteCategory(existing); dialog.dismiss(); render(); categorySettings();
+                }, "Cancel")), 12);
+        showSettingsPanel(dialog, null);
+    }
+
+    private LinearLayout managedChoice(String label, String icon, boolean enabled,
+                                       java.util.function.Consumer<Boolean> toggle, Runnable edit) {
+        LinearLayout row = row();
+        row.setPadding(0, dp(4), 0, dp(4));
+        row.setMinimumHeight(dp(56));
+        row.setBackground(tappable(colors.page(), 12));
+        LinearLayout.LayoutParams mark = new LinearLayout.LayoutParams(dp(24), dp(24));
+        mark.rightMargin = dp(12);
+        row.addView(new Mark(this, icon, colors.muted()), mark);
+        TextView title = text(label, 16, enabled ? colors.ink() : colors.muted(), false);
+        title.setMinimumHeight(dp(48)); title.setGravity(Gravity.CENTER_VERTICAL);
+        title.setFocusable(true); title.setContentDescription("Edit " + label);
+        title.setOnClickListener(view -> edit.run());
+        row.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        ChoiceToggle check = new ChoiceToggle(this, colors, "Enable " + label, enabled, checked -> {
+            toggle.accept(checked);
+            title.setTextColor(checked ? colors.ink() : colors.muted());
+        });
+        row.addView(check, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        return row;
+    }
+
+    private void paymentSettings() {
+        Dialog dialog = new Dialog(this, colors.isDark() ? R.style.AppThemeAmoled : R.style.AppTheme);
+        LinearLayout body = managementPanel(dialog, "Payment methods", () -> paymentEditor(null));
+        for (LedgerStore.PaymentMethod method : store.paymentMethods(false)) {
+            place(body, managedChoice(method.label(), method.icon(), method.enabled(),
+                checked -> store.setPaymentEnabled(method, checked), () -> paymentEditor(method)), 0);
+            rule(body, 0);
+        }
+        showManagementPanel(dialog);
+    }
+
+    private LinearLayout managementPanel(Dialog dialog, String title, Runnable add) {
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        dialog.setTitle(title);
+        LinearLayout page = column(); page.setBackgroundColor(colors.page());
+        ViewCompat.setOnApplyWindowInsetsListener(page, (view, insets) -> {
+            Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
+            view.setPadding(bars.left, bars.top, bars.right, bars.bottom); return insets;
+        });
+        LinearLayout header = row(); header.setPadding(dp(12), dp(8), dp(12), dp(8));
+        header.addView(iconButton("back", "Back", dialog::dismiss, colors.page(), colors.ink()));
+        TextView heading = text(title, 26, colors.ink(), true); heading.setPadding(dp(8), 0, 0, 0);
+        ViewCompat.setAccessibilityHeading(heading, true);
+        header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
+        header.addView(iconButton("plus", "Add " + (title.equals("Categories") ? "category" : "payment method"), add,
+            colors.page(), colors.ink()));
+        page.addView(header);
+        ScrollView scroll = new ScrollView(this); scroll.setVerticalScrollBarEnabled(false);
+        LinearLayout body = column(); body.setPadding(dp(24), dp(8), dp(24), dp(24));
+        scroll.addView(body); page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        dialog.setContentView(page); return body;
+    }
+
+    private void showManagementPanel(Dialog dialog) {
+        if (settingsDialog != null) settingsDialog.dismiss();
+        settingsDialog = dialog;
+        dialog.setOnDismissListener(ignored -> { if (settingsDialog == dialog) settingsDialog = null; });
+        dialog.getWindow().setBackgroundDrawable(new ColorDrawable(colors.page()));
+        dialog.show(); dialog.getWindow().setLayout(-1, -1);
+        WindowCompat.setDecorFitsSystemWindows(dialog.getWindow(), false);
+        WindowCompat.getInsetsController(dialog.getWindow(), dialog.getWindow().getDecorView())
+            .setAppearanceLightStatusBars(!colors.isDark());
+        WindowCompat.getInsetsController(dialog.getWindow(), dialog.getWindow().getDecorView())
+            .setAppearanceLightNavigationBars(!colors.isDark());
+        ViewCompat.requestApplyInsets(dialog.findViewById(android.R.id.content));
+    }
+
+    private void paymentEditor(LedgerStore.PaymentMethod existing) {
+        Dialog dialog = new Dialog(this);
+        LinearLayout body = settingsPanel(dialog, existing == null ? "Add payment method" : "Edit payment method");
+        EditText name = labeledField(body, "Method name", "e.g. Nabil Bank", existing == null ? "" : existing.label(),
+            InputType.TYPE_TEXT_FLAG_CAP_WORDS, 60);
+        String[] selected = {existing == null ? "wallet" : existing.icon()};
+        add(body, "Icon", 13, colors.muted(), true, 16);
+        LinearLayout icons = column();
+        Runnable[] draw = new Runnable[1];
+        draw[0] = () -> {
+            icons.removeAllViews();
+            LinearLayout line = row();
+            for (int i = 0; i < CategoryAppearance.PAYMENT_ICONS.size(); i++) {
+                String icon = CategoryAppearance.PAYMENT_ICONS.get(i);
+                String caption = CategoryAppearance.PAYMENT_ICON_NAMES.get(i);
+                LinearLayout item = column(); item.setGravity(Gravity.CENTER); item.setPadding(dp(4), dp(10), dp(4), dp(10));
+                boolean chosen = selected[0].equals(icon);
+                item.setBackground(tappable(chosen ? colors.tint() : colors.page(), 12));
+                item.addView(new Mark(this, icon, chosen ? colors.accent() : colors.ink()),
+                    new LinearLayout.LayoutParams(dp(24), dp(24)));
+                TextView label = text(caption, 12, chosen ? colors.accent() : colors.muted(), false);
+                label.setGravity(Gravity.CENTER); place(item, label, 6);
+                item.setSelected(chosen); item.setFocusable(true);
+                item.setContentDescription(caption + (chosen ? ", selected" : ""));
+                item.setOnClickListener(view -> { selected[0] = icon; draw[0].run(); });
+                line.addView(item, new LinearLayout.LayoutParams(0, -2, 1));
+            }
+            icons.addView(line);
+        };
+        draw[0].run(); place(body, icons, 8);
+        LinearLayout actions = row();
+        LinearLayout.LayoutParams cancelParams = new LinearLayout.LayoutParams(0, -2, 1); cancelParams.rightMargin = dp(8);
+        actions.addView(action("Cancel", null, colors.surface(), colors.ink(), this::paymentSettings), cancelParams);
+        actions.addView(action("Save", null, colors.ink(), colors.page(), () -> {
+            try {
+                store.savePaymentMethod(existing, name.getText().toString(), selected[0]);
+                if (existing != null && defaultWallet().equals(existing.label())) {
+                    String savedName = store.paymentMethods(false).stream().filter(method -> method.id().equals(existing.id()))
+                        .findFirst().orElseThrow().label();
+                    getSharedPreferences("entry_defaults", MODE_PRIVATE).edit().putString("wallet", savedName).apply();
+                }
+                dialog.dismiss(); render(); paymentSettings();
+            } catch (IllegalArgumentException error) {
+                name.setError(error.getMessage()); name.requestFocus();
+            } catch (RuntimeException error) { toast("Couldn’t save the payment method."); }
+        }), new LinearLayout.LayoutParams(0, -2, 1));
+        place(body, actions, 20);
+        if (existing != null && !existing.builtin()) place(body, action("Delete payment method", "trash", colors.page(), colors.expense(), () ->
+            messagePanel("Delete " + existing.label() + "?", "Existing entries keep this payment name. It won't appear in new selections.", "Delete", () -> {
+                store.deletePaymentMethod(existing); dialog.dismiss(); render(); paymentSettings();
+            }, "Cancel")), 12);
         showSettingsPanel(dialog, null);
     }
 

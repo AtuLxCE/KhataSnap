@@ -45,6 +45,7 @@ final class EntryEditor extends Dialog {
     private final LedgerStore store;
     private final Save save;
     private final Runnable delete;
+    private final long existingId;
     private final String heading, heard, original;
     private final boolean learnCategories;
     private final EntryCalculator calculator = new EntryCalculator();
@@ -62,14 +63,24 @@ final class EntryEditor extends Dialog {
 
     EntryEditor(Activity activity, Appearance.Palette colors, Typeface regular, Typeface strong, LedgerStore store,
                 String heading, TransactionParser.Draft draft, String initialTitle, LocalDate day, String payment,
-                String heard, String description, boolean learnCategories, Save save, Runnable delete) {
+                String heard, String description, boolean learnCategories, long existingId, Save save, Runnable delete) {
         super(activity, colors.isDark() ? R.style.AppThemeAmoled : R.style.AppTheme);
         this.activity = activity; this.colors = colors; this.regular = regular; this.strong = strong;
         this.store = store; this.heading = heading; this.day = day; this.payment = payment;
         this.heard = heard; this.original = description; this.learnCategories = learnCategories;
         this.save = save; this.delete = delete;
+        this.existingId = existingId;
         this.kind = draft.kind() == null ? Kind.EXPENSE : draft.kind();
         this.category = draft.category() == null ? Category.OTHER : draft.category();
+        if (!store.canUseCategory(this.category, existingId)) {
+            List<Category> enabled = store.selectableCategories(kind);
+            this.category = enabled.isEmpty() ? Category.OTHER : enabled.get(0);
+        }
+        if (!store.canUsePayment(this.payment, existingId)) {
+            List<LedgerStore.PaymentMethod> enabled = store.paymentMethods(true);
+            this.payment = enabled.isEmpty() ? "" : enabled.stream().filter(method -> "Cash".equals(method.label()))
+                .findFirst().orElse(enabled.get(0)).label();
+        }
         calculator.set(draft.paisa());
         requestWindowFeature(Window.FEATURE_NO_TITLE);
         setTitle(heading);
@@ -146,7 +157,10 @@ final class EntryEditor extends Dialog {
             button.setContentDescription((option == Kind.EXPENSE ? "Expense" : "Income") + (selected ? ", selected" : ""));
             button.setOnClickListener(view -> {
                 kind = option;
-                if (!category.appliesTo(kind)) category = Category.OTHER;
+                if (!category.appliesTo(kind) || !store.canUseCategory(category, existingId)) {
+                    List<Category> enabled = store.selectableCategories(kind);
+                    category = enabled.isEmpty() ? Category.OTHER : enabled.get(0);
+                }
                 hideKeyboard(); amountPage();
             });
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(44), 1);
@@ -226,7 +240,7 @@ final class EntryEditor extends Dialog {
         move(title, body, 16);
         place(body, detail("Category", store.categoryLabel(category), store.categoryIcon(category), this::pickCategory), 16);
         place(body, detail("Date", day.format(DATE), "calendar", this::pickDate), 0);
-        place(body, detail("Mode of payment", payment, "wallet", this::pickPayment), 0);
+        place(body, detail("Mode of payment", payment.isEmpty() ? "Choose a method" : payment, "wallet", this::pickPayment), 0);
         if (original != null || heard != null) {
             place(body, text(heard != null ? "Transcript" : "Original description", 13, colors.muted(), false), 16);
             move(transcript, body, 8);
@@ -248,6 +262,8 @@ final class EntryEditor extends Dialog {
         place(root, button("Save entry", true, () -> {
             Long paisa = calculator.paisa();
             if (paisa == null) { message("Check the amount before saving."); amountPage(); return; }
+            if (!store.canUseCategory(category, existingId)) { message("Choose an enabled category, or add one in Settings."); return; }
+            if (!store.canUsePayment(payment, existingId)) { message("Choose an enabled payment method, or add one in Settings."); return; }
             Result result = new Result(paisa, kind, category, title.getText().toString().trim(), day,
                 payment, transcript.getText().toString(), learn.isChecked(), learnWord.isChecked());
             if (save.save(result)) dismiss();
@@ -257,8 +273,9 @@ final class EntryEditor extends Dialog {
     private void pickCategory() {
         LinearLayout body = column();
         Dialog sheet = sheet("Category", body);
-        List<Category> available = new ArrayList<>(Category.builtIns());
-        available.addAll(store.customCategories());
+        List<Category> available = store.selectableCategories(kind);
+        if (available.isEmpty()) place(body, text("No categories enabled. Add or enable one in Settings → Categories.",
+            14, colors.muted(), false), 16);
         for (Category option : available) {
             if (!option.appliesTo(kind)) continue;
             place(body, detail(store.categoryLabel(option), category.id().equals(option.id()) ? "Selected" : "",
@@ -270,13 +287,12 @@ final class EntryEditor extends Dialog {
     private void pickPayment() {
         LinearLayout body = column();
         Dialog sheet = sheet("Mode of payment", body);
-        List<String> methods = new ArrayList<>(CategoryAppearance.PAYMENTS);
-        if (!methods.contains(payment)) methods.add(payment); // Keep historic bank/wallet names intact.
-        for (String method : methods) {
-            String symbol = "Cash".equals(method) ? "cash" : "Bank".equals(method) || "connectIPS".equals(method) ? "bank"
-                : "Cheque".equals(method) ? "cheque" : "Others".equals(method) ? "tag" : "wallet";
-            place(body, detail(method, method.equals(payment) ? "Selected" : "", symbol,
-                () -> { payment = method; sheet.dismiss(); detailsPage(); }), 0);
+        List<LedgerStore.PaymentMethod> methods = store.paymentMethods(true);
+        if (methods.isEmpty()) place(body, text("No payment methods enabled. Add or enable one in Settings → Payment methods.",
+            14, colors.muted(), false), 16);
+        for (LedgerStore.PaymentMethod method : methods) {
+            place(body, detail(method.label(), method.label().equals(payment) ? "Selected" : "", method.icon(),
+                () -> { payment = method.label(); sheet.dismiss(); detailsPage(); }), 0);
         }
         showSheet(sheet);
     }

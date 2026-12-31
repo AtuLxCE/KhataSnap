@@ -23,7 +23,7 @@ import java.util.zip.ZipOutputStream;
 
 final class LedgerBackup {
     private static final String FORMAT = "khatasnap-backup";
-    private static final int VERSION = 3;
+    private static final int VERSION = 4;
     private static final int MAX_MANIFEST = 16 * 1024 * 1024;
     private static final int MAX_IMAGE = 64 * 1024 * 1024;
 
