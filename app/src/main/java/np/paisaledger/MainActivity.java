@@ -33,6 +33,8 @@ import android.text.SpannableString;
 import android.text.Spanned;
 import android.text.style.ForegroundColorSpan;
 import android.widget.ImageView;
+import android.widget.ProgressBar;
+import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -74,6 +76,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class MainActivity extends Activity {
     private static final String APPEARANCE_PREFS = "appearance";
@@ -89,16 +92,14 @@ public final class MainActivity extends Activity {
 
     private enum Tab { HOME, ACTIVITY, INSIGHTS, QR }
     private enum Speech { IDLE, RECORDING, PROCESSING }
-    private enum EntryMode { VOICE, SMART }
+    private enum SmartModel { MISSING, LOADING, READY, FAILED }
 
     private LedgerStore store;
     private VoiceEngine voice;
-    private SmartEngine smartEngine;
-    private ExecutorService smartWork;
     private ModelDownloads models;
     private boolean dictationReady;
-    private boolean smartReady;
-    private boolean smartParsing;
+    private SmartModel smartModel = SmartModel.MISSING;
+    private AtomicBoolean smartCancellation;
     private boolean modelRefreshRunning;
     private final Handler modelHandler = new Handler(Looper.getMainLooper());
     private final Runnable modelPoll = this::refreshModels;
@@ -107,7 +108,7 @@ public final class MainActivity extends Activity {
     private final ExecutorService images = Executors.newSingleThreadExecutor();
     private Tab tab = Tab.HOME;
     private Speech speech = Speech.IDLE;
-    private EntryMode entryMode = EntryMode.VOICE;
+    private boolean pendingSmartRecording;
     private YearMonth month = YearMonth.now(NEPAL);
     private LinearLayout content;
     private LinearLayout appHeader;
@@ -149,16 +150,14 @@ public final class MainActivity extends Activity {
         store = new LedgerStore(this);
         models = new ModelDownloads(this);
         voice = new VoiceEngine(this);
-        smartEngine = new SmartEngine(this);
-        smartWork = Executors.newSingleThreadExecutor();
+        if (models.ready(ModelDownloads.Model.SMART)) loadSmartModel();
         dictationReady = models.ready(ModelDownloads.Model.DICTATION);
-        smartReady = models.ready(ModelDownloads.Model.SMART);
         if (state != null) {
             tab = Tab.valueOf(state.getString("tab", Tab.HOME.name()));
             month = YearMonth.parse(state.getString("month", month.toString()));
             activityFilter = state.getString("filter", "All");
             activityLimit = state.getInt("limit", 50);
-            entryMode = EntryMode.valueOf(state.getString("entryMode", EntryMode.VOICE.name()));
+            pendingSmartRecording = state.getBoolean("pendingSmartRecording");
             int[] offsets = state.getIntArray("tabOffsets");
             selectedQrId = state.getLong("selectedQrId", 0);
             if (offsets != null) System.arraycopy(offsets, 0, tabOffsets, 0,
@@ -193,7 +192,7 @@ public final class MainActivity extends Activity {
         state.putString("month", month.toString());
         state.putString("filter", activityFilter);
         state.putInt("limit", activityLimit);
-        state.putString("entryMode", entryMode.name());
+        state.putBoolean("pendingSmartRecording", pendingSmartRecording);
         if (tabScroll != null) tabOffsets[tab.ordinal()] = tabScroll.getScrollY();
         state.putIntArray("tabOffsets", tabOffsets);
         state.putLong("selectedQrId", selectedQrId);
@@ -210,6 +209,7 @@ public final class MainActivity extends Activity {
         foreground = false;
         modelHandler.removeCallbacks(modelPoll);
         if (speech == Speech.RECORDING) voice.cancel();
+        cancelSmartParse();
         super.onStop();
     }
 
@@ -217,12 +217,7 @@ public final class MainActivity extends Activity {
         if (pageMotion != null) pageMotion.cancel();
         if (qrDialog != null) qrDialog.dismiss();
         if (settingsDialog != null) settingsDialog.dismiss();
-        if (smartDialog != null) smartDialog.dismiss();
         if (voice != null) voice.close();
-        if (smartWork != null) {
-            smartWork.execute(smartEngine::close);
-            smartWork.shutdown();
-        }
         images.shutdown();
         if (pendingQr != null) pendingQr.delete();
         store.close();
@@ -351,27 +346,12 @@ public final class MainActivity extends Activity {
         long expense = total(records, Kind.EXPENSE);
         place(content, balanceCard(current, income, expense), 0);
 
-        if (dictationReady) voiceActions();
-        else {
-            place(content, action("Manual Entry", "plus", colors.ink(), colors.page(),
-                () -> entryEditor(null, null)), 24);
-            add(content, "Tap + to enter an amount, title, date, and payment source yourself.", 13, colors.muted(), false, 8);
-        }
-        if (smartReady) {
-            place(content, action("Describe an entry", "edit", colors.surface(), colors.ink(),
-                this::smartTextEntry), 12);
-        }
-        if (!dictationReady || !smartReady) {
-            place(content, action("Offline models", "down", colors.surface(), colors.ink(), this::modelSettings), 12);
-            add(content, "Download Dictation for Voice Entry, and Smart parsing for Smart Voice. Installed models are kept when the app updates.",
-                13, colors.muted(), false, 8);
-        }
+        entryActions();
         List<LedgerStore.Entry> recent = store.entries(null, null, 4);
         heading(content, "Recent activity", recent.isEmpty() ? null : "See all",
             () -> selectTab(Tab.ACTIVITY), 40);
         if (recent.isEmpty()) {
-            empty(content, "activity", "No entries yet", dictationReady
-                ? "Record or enter your first transaction." : "Enter your first transaction.");
+            empty(content, "activity", "No entries yet", null);
         } else {
             for (LedgerStore.Entry entry : recent) {
                 place(content, entryCard(entry), 0);
@@ -380,62 +360,39 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void voiceActions() {
-        {
-            LinearLayout modes = row();
-            for (EntryMode mode : EntryMode.values()) {
-                View choice = action(mode == EntryMode.VOICE ? "Voice Entry" : "Smart Voice", null,
-                    entryMode == mode ? colors.ink() : colors.surface(),
-                    entryMode == mode ? colors.page() : colors.ink(), () -> {
-                        if (mode == EntryMode.SMART && !smartReady) {
-                            modelSettings();
-                            return;
-                        }
-                        entryMode = mode;
-                        voiceStatus = "";
-                        render();
-                    });
-                choice.setSelected(entryMode == mode);
-                choice.setEnabled(speech == Speech.IDLE);
-                modes.addView(choice, new LinearLayout.LayoutParams(0, -2, 1));
-            }
-            place(content, modes, 20);
+    private void entryActions() {
+        if (speech != Speech.IDLE) {
+            boolean recording = speech == Speech.RECORDING;
+            LinearLayout control = action(recording ? "Stop recording" : "Transcribing…",
+                recording ? "stop" : "mic", recording ? colors.expense() : colors.surface(),
+                recording ? colors.onAccent() : colors.muted(), voice::stop);
+            control.setMinimumHeight(dp(56));
+            control.setEnabled(recording);
+            control.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            place(content, control, 24);
+            return;
         }
-        String label = switch (speech) {
-            case IDLE -> entryMode == EntryMode.SMART ? "Record Smart Voice" : "Record Voice Entry";
-            case RECORDING -> "Stop recording";
-            case PROCESSING -> "Transcribing…";
+
+        LinearLayout manual = action("Add entry", "plus", colors.ink(), colors.page(), () -> entryEditor(null, null));
+        manual.setMinimumHeight(dp(56));
+        place(content, manual, 24);
+
+        LinearLayout methods = row();
+        methods.addView(action("Voice", "mic", colors.surface(), colors.ink(), () -> record(false)),
+            new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout.LayoutParams smartParams = new LinearLayout.LayoutParams(0, -2, 1);
+        smartParams.leftMargin = dp(8);
+        methods.addView(action("Smart entry", "edit", colors.surface(), colors.ink(), this::smartTextEntry),
+            smartParams);
+        place(content, methods, 8);
+        String status = !voiceStatus.isEmpty() ? voiceStatus : switch (smartModel) {
+            case LOADING -> "Loading Smart entry…";
+            case FAILED -> "Liquid model couldn’t load";
+            default -> "";
         };
-        String icon = speech == Speech.RECORDING ? "stop" : "mic";
-        LinearLayout record = action(label, icon, speech == Speech.RECORDING ? colors.expense() : colors.ink(),
-            speech == Speech.RECORDING ? colors.onAccent() : colors.page(), this::record);
-        record.setMinimumHeight(dp(64));
-        if (speech == Speech.PROCESSING) {
-            record.setEnabled(false);
-            record.setAlpha(.65f);
-        }
-        LinearLayout quickAdd = row();
-        quickAdd.addView(record, new LinearLayout.LayoutParams(0, -2, 1));
-        LinearLayout manual = iconButton("plus", "Add manually", () -> entryEditor(null, null),
-            colors.surface(), colors.ink());
-        manual.setMinimumHeight(dp(64));
-        manual.setBackground(tappable(colors.surface(), 32));
-        LinearLayout.LayoutParams manualParams = new LinearLayout.LayoutParams(dp(64), dp(64));
-        manualParams.leftMargin = dp(12);
-        quickAdd.addView(manual, manualParams);
-        manual.setEnabled(speech == Speech.IDLE);
-        if (speech != Speech.IDLE) manual.setAlpha(.55f);
-        place(content, quickAdd, 24);
-        add(content, entryMode == EntryMode.SMART
-            ? "Describe completed payments in English: ‘Yesterday I paid 3 bus fares at NPR 75 each via eSewa.’ Smart Voice calculates totals and suggests titles, dates, and payment sources. Review before saving."
-            : "Say one completed transaction in English: ‘I spent 250 rupees on lunch yesterday using cash.’ Voice Entry uses the basic parser, not the LLM. Review before saving; use Smart Voice for calculations.",
-            13, colors.muted(), false, 8);
-        add(content, "Tap + for Manual Entry. Unrelated speech is not added. Missing dates use today; missing payment sources use your last selection (initially Cash).",
-            13, colors.muted(), false, 8);
-        if (speech == Speech.RECORDING || !voiceStatus.isEmpty()) {
-            String status = speech == Speech.RECORDING ? "Listening. Tap Stop recording when you’re done." : voiceStatus;
-            TextView voiceMessage = add(content, status, 13, colors.muted(), false, 8);
-            voiceMessage.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        if (!status.isEmpty()) {
+            add(content, status, 13, colors.muted(), false, 8)
+                .setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         }
     }
 
@@ -690,8 +647,6 @@ public final class MainActivity extends Activity {
         label.setGravity(Gravity.CENTER);
         label.setSingleLine(true);
         label.setEllipsize(TextUtils.TruncateAt.END);
-        TextView detail = add(preview, "Saved payment QR", 14, 0xff63625e, false, 4);
-        detail.setGravity(Gravity.CENTER);
         ImageView image = new ImageView(this);
         image.setScaleType(ImageView.ScaleType.FIT_CENTER);
         image.setImageBitmap(QrImages.loadForPreview(qrFile(featured)));
@@ -700,7 +655,7 @@ public final class MainActivity extends Activity {
         imageParams.gravity = Gravity.CENTER_HORIZONTAL;
         imageParams.topMargin = dp(16);
         preview.addView(image, imageParams);
-        TextView hint = add(preview, "Scan to pay · Tap to open fullscreen", 13, 0xff63625e, false, 12);
+        TextView hint = add(preview, "Open fullscreen", 13, 0xff63625e, false, 12);
         hint.setGravity(Gravity.CENTER);
         preview.setContentDescription("Open " + featured.label() + " QR fullscreen");
         preview.setFocusable(true);
@@ -722,7 +677,6 @@ public final class MainActivity extends Activity {
             TextView title = add(words, code.label(), 18, colors.ink(), true, 0);
             title.setSingleLine(true);
             title.setEllipsize(TextUtils.TruncateAt.END);
-            add(words, "Saved payment QR", 14, colors.muted(), false, 4);
             card.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
             card.addView(iconButton("share", "Share " + code.label(), () -> shareQr(code),
                 colors.page(), colors.muted()));
@@ -747,7 +701,6 @@ public final class MainActivity extends Activity {
             dialog.dismiss();
             pickImage();
         }), 0);
-        add(options, "A screenshot or saved payment QR image", 14, colors.muted(), false, 12);
         rule(options, 20);
         add(options, "From a bank or wallet app", 18, colors.ink(), true, 20);
         add(options, "1. Open your QR in that app\n2. Tap Share\n3. Choose KhataSnap",
@@ -755,18 +708,14 @@ public final class MainActivity extends Activity {
         dialog.show();
     }
 
-    private void record() {
-        if (speech == Speech.RECORDING) {
-            voice.stop();
-            return;
-        }
-        if (speech != Speech.IDLE) return;
-        if (smartParsing) { toast("Finish the current smart entry first."); return; }
-        if (!dictationReady || (entryMode == EntryMode.SMART && !smartReady)) {
+    private void record(boolean smart) {
+        if (speech != Speech.IDLE || smartCancellation != null) return;
+        if (!dictationReady || (smart && smartModel != SmartModel.READY)) {
             modelSettings();
             return;
         }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            pendingSmartRecording = smart;
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, MIC_REQUEST);
             return;
         }
@@ -784,15 +733,15 @@ public final class MainActivity extends Activity {
                 if (foreground) {
                     render();
                     String corrected = TransactionParser.correctTranscript(transcript, store.corrections());
-                    if (entryMode == EntryMode.SMART) parseSmartEntry(corrected, true);
+                    if (smart) parseSmartEntry(corrected, true);
                     else {
                         SmartParser.Suggestion suggestion = VoiceEntryParser.parse(corrected, store.preferences(),
                             LocalDate.now(NEPAL), defaultWallet());
                         if (suggestion == null) noVoiceEntry();
-                        else entryEditor(null, corrected, suggestion, corrected, null);
+                        else entryEditor(null, corrected, suggestion, corrected, true, null);
                     }
                 } else {
-                    voiceStatus = "Recording ended while the app was in the background.";
+                    voiceStatus = "Recording ended.";
                     if (tab == Tab.HOME) render();
                 }
             }
@@ -809,12 +758,12 @@ public final class MainActivity extends Activity {
     @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] grants) {
         super.onRequestPermissionsResult(request, permissions, grants);
         if (request != MIC_REQUEST) return;
-        if (grants.length > 0 && grants[0] == PackageManager.PERMISSION_GRANTED) record();
-        else toast("Microphone access is needed for voice entry. Manual entry is available.");
+        if (grants.length > 0 && grants[0] == PackageManager.PERMISSION_GRANTED) record(pendingSmartRecording);
+        else toast("Voice entry needs microphone access.");
     }
 
     private void entryEditor(LedgerStore.Entry existing, String transcript) {
-        entryEditor(existing, transcript, null, null, null);
+        entryEditor(existing, transcript, null, null, false, null);
     }
 
     private String defaultWallet() {
@@ -823,23 +772,35 @@ public final class MainActivity extends Activity {
 
     private void noVoiceEntry() {
         new AlertDialog.Builder(this).setTitle("No transaction found")
-            .setMessage("Nothing was added. Say a completed expense or income with a clear amount, for example: ‘I paid 250 rupees for lunch using cash.’ For quantities or multiple payments, use Smart Voice.")
+            .setMessage("Say one completed transaction with an amount, such as “I paid 250 rupees for lunch.”")
             .setPositiveButton("Close", null).show();
     }
 
     private void smartTextEntry() {
-        if (!smartReady) { modelSettings(); return; }
-        if (smartParsing) { toast("Finish the current smart entry first."); return; }
+        if (smartCancellation != null || speech != Speech.IDLE) return;
+        switch (smartModel) {
+            case MISSING -> { modelSettings(); return; }
+            case LOADING -> { toast("Loading Smart entry…"); return; }
+            case FAILED -> {
+                new AlertDialog.Builder(this).setTitle("Liquid model couldn’t load")
+                    .setNegativeButton("Close", null)
+                    .setNeutralButton("Offline models", (dialog, button) -> modelSettings())
+                    .setPositiveButton("Retry", (dialog, button) -> loadSmartModel()).show();
+                return;
+            }
+            case READY -> {}
+        }
         LinearLayout body = column();
         body.setPadding(dp(21), dp(8), dp(21), 0);
-        add(body, "Optional typed input for Smart Voice. Describe completed NPR transactions; review suggestions before saving.",
-            13, colors.muted(), false, 0);
         EditText entry = field("e.g. Yesterday I paid 3 bus fares at NPR 75 each via eSewa", "",
             InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE, 500);
         entry.setMinLines(3);
         body.addView(entry);
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Describe an entry")
-            .setView(body).setNegativeButton("Cancel", null).setPositiveButton("Review", null).create();
+        AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle("Smart entry")
+            .setView(body).setNegativeButton("Cancel", null).setPositiveButton("Review", null);
+        if (dictationReady) builder.setNeutralButton("Speak", (dialog, button) -> record(true));
+        AlertDialog dialog = builder.create();
+        dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
         dialog.show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
             String description = entry.getText().toString().trim();
@@ -853,58 +814,64 @@ public final class MainActivity extends Activity {
     }
 
     private void parseSmartEntry(String description, boolean fromVoice) {
-        if (!smartReady) { modelSettings(); return; }
-        if (smartParsing) return;
-        smartParsing = true;
-        AlertDialog progress = new AlertDialog.Builder(this).setTitle("Reading entry on this device")
-            .setMessage("Smart Voice reasons through the transaction and its title on this device. This can take longer than Voice Entry, especially while the model first loads.")
-            .setNegativeButton("Cancel", null).show();
-        smartDialog = progress;
+        if (smartModel != SmartModel.READY || smartCancellation != null) return;
+        AtomicBoolean cancelled = new AtomicBoolean();
+        smartCancellation = cancelled;
+        ProgressBar spinner = new ProgressBar(this);
+        FrameLayout body = new FrameLayout(this);
+        body.setPadding(dp(24), dp(12), dp(24), dp(12));
+        body.addView(spinner, new FrameLayout.LayoutParams(dp(36), dp(36), Gravity.CENTER));
+        smartDialog = new AlertDialog.Builder(this).setTitle("Reading entry…")
+            .setView(body)
+            .setOnCancelListener(dialog -> cancelSmartParse())
+            .setNegativeButton("Cancel", (dialog, button) -> cancelSmartParse()).show();
         LocalDate today = LocalDate.now(NEPAL);
-        smartWork.execute(() -> {
+        SmartEngine.WORK.execute(() -> {
             List<SmartParser.Suggestion> suggestions;
-            boolean failed = false;
             try {
-                suggestions = smartEngine.parse(description, today);
+                suggestions = SmartEngine.INSTANCE.parse(description, today, cancelled);
             } catch (Exception | LinkageError error) {
-                suggestions = List.of();
-                failed = true;
+                Log.w("KhataSnapSmart", "Smart entry inference failed: " + error.getClass().getSimpleName());
+                suggestions = null;
             }
             List<SmartParser.Suggestion> result = suggestions;
-            boolean unavailable = failed;
             runOnUiThread(() -> {
-                smartParsing = false;
-                if (!progress.isShowing() || isDestroyed()) return;
-                progress.dismiss();
+                if (smartCancellation != cancelled || isDestroyed()) return;
+                smartCancellation = null;
+                smartDialog.dismiss();
+                smartDialog = null;
                 if (!foreground) return;
-                if (unavailable) {
-                    new AlertDialog.Builder(this).setTitle("Smart Voice could not read this entry")
-                        .setMessage("Nothing was added. The on-device model could not produce a valid result. Try a shorter description, Voice Entry, or manual entry.")
-                        .setPositiveButton("Close", null).show();
-                    return;
-                }
-                if (result.isEmpty()) {
-                    new AlertDialog.Builder(this).setTitle("No entry to review")
+                if (result == null || result.isEmpty()) {
+                    new AlertDialog.Builder(this)
+                        .setTitle(result == null ? "Couldn’t read this entry" : "No transaction found")
                         .setMessage("Try describing a completed transaction with an amount in NPR.")
                         .setNegativeButton("Close", null)
                         .setPositiveButton("Enter manually", (dialog, button) ->
-                            entryEditor(null, fromVoice ? description : null, null, description, null)).show();
+                            entryEditor(null, fromVoice ? description : null, null, description, false, null))
+                        .show();
                 } else reviewSmartEntries(description, result, 0, fromVoice);
             });
         });
     }
 
+    private void cancelSmartParse() {
+        if (smartCancellation == null) return;
+        smartCancellation.set(true);
+        smartCancellation = null;
+        smartDialog.dismiss();
+        smartDialog = null;
+    }
+
     private void reviewSmartEntries(String description, List<SmartParser.Suggestion> entries, int index,
                                     boolean fromVoice) {
         if (index == entries.size()) return;
-        entryEditor(null, fromVoice && index == 0 ? description : null, entries.get(index), description,
+        entryEditor(null, fromVoice && index == 0 ? description : null, entries.get(index), description, false,
             () -> reviewSmartEntries(description, entries, index + 1, fromVoice));
     }
 
     private void entryEditor(LedgerStore.Entry existing, String transcript, SmartParser.Suggestion smart,
-                             String description, Runnable onSaved) {
+                             String description, boolean learnCategories, Runnable onSaved) {
         boolean fromVoice = transcript != null;
-        boolean learnCategories = fromVoice && entryMode == EntryMode.VOICE;
         boolean editing = existing != null;
         List<TransactionParser.Preference> preferences = learnCategories ? store.preferences() : List.of();
         TransactionParser.Draft parsed = smart != null ? smart.draft()
@@ -966,12 +933,12 @@ public final class MainActivity extends Activity {
         EditText transcriptField = field("Correct any misheard words here", transcript == null ? "" : transcript,
             InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE, 500);
         if (description != null || fromVoice) {
-            add(form, fromVoice ? "Transcript (not the entry title)" : "Original description", 13, colors.ink(), true, 8);
+            add(form, fromVoice ? "Transcript" : "Original description", 13, colors.ink(), true, 8);
             if (!fromVoice) transcriptField.setText(description);
             form.addView(transcriptField);
         }
         if (learnCategories) {
-            place(form, action("Recheck edited transcript", null, colors.tint(), colors.accent(), () -> {
+            place(form, action("Recheck transcript", null, colors.tint(), colors.accent(), () -> {
                 String revised = transcriptField.getText().toString();
                 SmartParser.Suggestion checked = VoiceEntryParser.parse(revised, preferences, LocalDate.now(NEPAL), wallet.getText().toString());
                 if (checked == null) { noVoiceEntry(); return; }
@@ -1208,8 +1175,6 @@ public final class MainActivity extends Activity {
     private void modelSettings() {
         Dialog dialog = new Dialog(this);
         LinearLayout body = settingsPanel(dialog, "Offline models");
-        add(body, "A connection is needed for downloads. Voice and smart entry work offline once installed. App updates keep installed models.",
-            14, colors.muted(), false, 12);
         modelRows.clear();
         for (ModelDownloads.Model model : ModelDownloads.Model.values()) {
             LinearLayout card = panel(colors.surface(), 16, 16);
@@ -1234,6 +1199,35 @@ public final class MainActivity extends Activity {
         refreshModels();
     }
 
+    private void loadSmartModel() {
+        smartModel = SmartModel.LOADING;
+        refreshHome();
+        File weights = ModelDownloads.file(this, ModelDownloads.LFM);
+        SmartEngine.WORK.execute(() -> {
+            SmartModel next;
+            try {
+                SmartEngine.INSTANCE.load(weights);
+                next = SmartModel.READY;
+            } catch (IOException | LinkageError | RuntimeException error) {
+                Log.e("KhataSnapSmart", "Liquid model startup failed", error);
+                next = SmartModel.FAILED;
+            }
+            SmartModel result = next;
+            runOnUiThread(() -> {
+                if (isDestroyed() || smartModel != SmartModel.LOADING) return;
+                smartModel = result;
+                refreshHome();
+                refreshModels();
+            });
+        });
+    }
+
+    private void refreshHome() {
+        if (tab != Tab.HOME || tabScroll == null) return;
+        tabOffsets[tab.ordinal()] = tabScroll.getScrollY();
+        showTabContent(0);
+    }
+
     private void refreshModels() {
         modelHandler.removeCallbacks(modelPoll);
         if (!foreground || isDestroyed() || modelRefreshRunning) return;
@@ -1243,21 +1237,18 @@ public final class MainActivity extends Activity {
             if (!foreground || isDestroyed()) return;
             boolean newDictation = models.ready(ModelDownloads.Model.DICTATION);
             boolean newSmart = models.ready(ModelDownloads.Model.SMART);
-            if (dictationReady != newDictation || smartReady != newSmart) {
-                if (dictationReady != newDictation) {
-                    if (newDictation) voice.warmUp();
-                    else voice.unload();
-                }
-                if (smartReady && !newSmart) {
-                    smartWork.execute(smartEngine::close);
-                    entryMode = EntryMode.VOICE;
-                }
+            if (dictationReady != newDictation) {
                 dictationReady = newDictation;
-                smartReady = newSmart;
-                if (tab == Tab.HOME) {
-                    tabOffsets[tab.ordinal()] = tabScroll.getScrollY();
-                    showTabContent(0);
-                }
+                if (newDictation) voice.warmUp();
+                else voice.unload();
+                refreshHome();
+            }
+            if (newSmart && smartModel == SmartModel.MISSING) {
+                loadSmartModel();
+            } else if (!newSmart && smartModel != SmartModel.MISSING) {
+                smartModel = SmartModel.MISSING;
+                SmartEngine.WORK.execute(SmartEngine.INSTANCE::close);
+                refreshHome();
             }
             statuses.forEach(this::showModelStatus);
             if (!modelRows.isEmpty() || models.pending()) modelHandler.postDelayed(modelPoll, 1200);
@@ -1267,8 +1258,19 @@ public final class MainActivity extends Activity {
     private void showModelStatus(ModelDownloads.Status status) {
         ModelRow modelRow = modelRows.get(status.model());
         if (modelRow == null || isDestroyed()) return;
-        modelRow.status().setText(status.detail());
+        String detail = status.detail();
+        if (status.state() == ModelDownloads.State.READY && status.model() == ModelDownloads.Model.SMART) {
+            detail = switch (smartModel) {
+                case LOADING -> "Loading into memory…";
+                case FAILED -> "Couldn’t load";
+                default -> detail;
+            };
+        }
+        modelRow.status().setText(detail);
         modelRow.transferred().setText(status.megabytes());
+        boolean showProgress = status.state() == ModelDownloads.State.DOWNLOADING
+            || status.state() == ModelDownloads.State.VERIFYING;
+        modelRow.transferred().setVisibility(showProgress ? View.VISIBLE : View.GONE);
         ModelDownloadControl button = modelRow.action();
         button.setVisibility(View.VISIBLE);
         button.update(status);
@@ -1282,12 +1284,13 @@ public final class MainActivity extends Activity {
         button.post(() -> {
             if (settingsDialog != null && modelRows.get(status.model()) == modelRow) sizeSettingsPanel(settingsDialog);
         });
-        button.setContentDescription(label + " " + status.model().label + ", " + status.megabytes());
+        button.setContentDescription(label + " " + status.model().label + (showProgress ? ", " + status.megabytes() : ""));
         button.setTooltipText(label + " " + status.model().label);
         button.setOnClickListener(view -> {
             if (status.state() == ModelDownloads.State.READY) {
                 if ((status.model() == ModelDownloads.Model.DICTATION && speech != Speech.IDLE)
-                    || (status.model() == ModelDownloads.Model.SMART && smartParsing)) {
+                    || (status.model() == ModelDownloads.Model.SMART
+                        && (smartCancellation != null || speech != Speech.IDLE))) {
                     toast("Finish the current entry before removing the model.");
                     return;
                 }
@@ -1307,12 +1310,15 @@ public final class MainActivity extends Activity {
     private void modelRemoval(ModelDownloads.Model model) {
         Dialog dialog = new Dialog(this);
         LinearLayout body = settingsPanel(dialog, "Remove " + model.label.toLowerCase(Locale.ROOT) + "?");
-        add(body, "Only remove a model if you no longer need it. Updates never require removal. Your saved entries will stay on this device.",
-            15, colors.muted(), false, 12);
         place(body, action("Remove", null, colors.expenseTint(), colors.expense(), () -> {
             dialog.dismiss();
             modelSettings();
-            models.remove(model, () -> runOnUiThread(this::refreshModels));
+            models.remove(model, () -> {
+                if (model == ModelDownloads.Model.SMART && !models.ready(model)) {
+                    SmartEngine.WORK.execute(SmartEngine.INSTANCE::close);
+                }
+                runOnUiThread(this::refreshModels);
+            });
         }), 16);
         place(body, action("Cancel", null, colors.ink(), colors.page(), () -> {
             dialog.dismiss();
@@ -1355,7 +1361,6 @@ public final class MainActivity extends Activity {
     private void themeSettings() {
         Dialog dialog = new Dialog(this);
         LinearLayout body = settingsPanel(dialog, "Theme");
-        add(body, "Choose how KhataSnap looks on this device.", 15, colors.muted(), false, 12);
         for (Appearance option : Appearance.values()) {
             boolean selected = option == appearance;
             LinearLayout choice = row();
@@ -1791,7 +1796,7 @@ public final class MainActivity extends Activity {
         LinearLayout card = panel(colors.surface(), 17, 15);
         card.addView(iconBox(icon, colors.tint(), colors.accent(), 35));
         add(card, title, 16, colors.ink(), true, 8);
-        add(card, subtitle, 13, colors.muted(), false, 4);
+        if (subtitle != null) add(card, subtitle, 13, colors.muted(), false, 4);
         place(parent, card, 10);
     }
 

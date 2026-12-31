@@ -1,33 +1,40 @@
 package np.paisaledger;
 
-import android.content.Context;
-
+import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
-/** Owned by the activity's parser executor. All inference and file I/O run on that thread. */
+/** Retains one model per process. Access the native handle only on WORK. */
 final class SmartEngine implements AutoCloseable {
-    private final Context context;
+    static final SmartEngine INSTANCE = new SmartEngine();
+    static final ExecutorService WORK = Executors.newSingleThreadExecutor();
     private long model;
 
-    SmartEngine(Context context) {
-        this.context = context.getApplicationContext();
+    private SmartEngine() {}
+
+    void load(File weights) throws IOException {
+        if (model != 0) return;
+        System.loadLibrary("paisa_smart");
+        model = open(weights.getAbsolutePath());
+        if (model == 0) throw new IOException("Could not initialize LFM3");
     }
 
-    List<SmartParser.Suggestion> parse(String entry, LocalDate today) throws Exception {
-        if (!VoiceEntryParser.hasFinancialEvidence(entry)) return List.of();
-        if (model == 0) {
-            System.loadLibrary("paisa_smart");
-            model = open(ModelDownloads.file(context, ModelDownloads.LFM).getAbsolutePath());
-            if (model == 0) throw new IOException("Could not load the LFM3 model");
-        }
-        String json = generate(model, SmartParser.prompt(entry, today).getBytes(StandardCharsets.UTF_8), false);
+    List<SmartParser.Suggestion> parse(String entry, LocalDate today, AtomicBoolean cancelled) throws Exception {
+        if (cancelled.get() || !VoiceEntryParser.hasFinancialEvidence(entry)) return List.of();
+        if (model == 0) throw new IOException("LFM3 is not loaded");
+        String json = generate(model, SmartParser.prompt(entry, today).getBytes(StandardCharsets.UTF_8), false, cancelled);
+        if (cancelled.get()) return List.of();
         if (json == null) throw new IOException("Could not parse the transaction");
         List<SmartParser.Suggestion> verified = SmartParser.decode(json, today);
         if (verified.isEmpty()) return verified;
-        String metadata = generate(model, SmartParser.metadataPrompt(entry, json).getBytes(StandardCharsets.UTF_8), true);
+        String metadata = generate(model, SmartParser.metadataPrompt(entry, json).getBytes(StandardCharsets.UTF_8),
+            true, cancelled);
+        if (cancelled.get()) return List.of();
         try {
             if (metadata != null) verified = SmartParser.enrich(verified, metadata);
         } catch (org.json.JSONException | IllegalArgumentException error) {
@@ -44,6 +51,6 @@ final class SmartEngine implements AutoCloseable {
     }
 
     private static native long open(String path);
-    private static native String generate(long handle, byte[] prompt, boolean metadata);
+    private static native String generate(long handle, byte[] prompt, boolean metadata, AtomicBoolean cancelled);
     private static native void close(long handle);
 }

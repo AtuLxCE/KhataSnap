@@ -41,7 +41,11 @@ final class ModelDownloadControl extends FrameLayout {
 
     void update(ModelDownloads.Status status) {
         this.status = status;
-        String next = status.state() == ModelDownloads.State.READY ? "trash" : "download";
+        String next = switch (status.state()) {
+            case READY -> "trash";
+            case DOWNLOADING -> "stop";
+            default -> "download";
+        };
         if (!next.equals(icon)) {
             icon = next;
             removeAllViews();

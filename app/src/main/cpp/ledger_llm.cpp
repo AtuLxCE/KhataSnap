@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <functional>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -9,6 +10,7 @@
 #include <vector>
 
 #ifdef __ANDROID__
+#include <android/log.h>
 #include <jni.h>
 #else
 #include <iostream>
@@ -41,7 +43,15 @@ class LedgerModel {
 public:
     explicit LedgerModel(const char * path) {
         static const bool initialized = [] {
+#ifdef __ANDROID__
+            llama_log_set([](ggml_log_level level, const char * message, void *) {
+                if (level == GGML_LOG_LEVEL_ERROR) {
+                    __android_log_write(ANDROID_LOG_ERROR, "KhataSnapSmart", message);
+                }
+            }, nullptr);
+#else
             llama_log_set([](ggml_log_level, const char *, void *) {}, nullptr);
+#endif
             llama_backend_init();
             return true;
         }();
@@ -58,9 +68,22 @@ public:
         params.n_threads_batch = params.n_threads;
         context.reset(llama_init_from_model(model.get(), params));
         if (!context) throw std::runtime_error("Could not create LFM3 context");
+
+#ifdef __ANDROID__
+        // Exercise the CPU graph and touch mapped weights during startup.
+        const auto * vocab = llama_model_get_vocab(model.get());
+        llama_token token = llama_vocab_bos(vocab);
+        if (token == LLAMA_TOKEN_NULL) token = llama_vocab_eos(vocab);
+        if (token == LLAMA_TOKEN_NULL || llama_decode(context.get(), llama_batch_get_one(&token, 1)) != 0) {
+            throw std::runtime_error("Could not warm up LFM3");
+        }
+        llama_memory_clear(llama_get_memory(context.get()), true);
+#endif
     }
 
-    std::string parse(const std::string & prompt, bool metadata = false) {
+    std::string parse(const std::string & prompt, bool metadata = false,
+                      const std::function<bool()> & cancelled = {}) {
+        if (cancelled && cancelled()) return {};
         const auto * vocab = llama_model_get_vocab(model.get());
         std::vector<llama_token> tokens(context_size);
         int count = llama_tokenize(vocab, prompt.data(), prompt.size(), tokens.data(), tokens.size(), false, true);
@@ -78,6 +101,7 @@ public:
             std::array<char, 256> thought_piece{};
             bool finished = false;
             for (int i = 0; i < reasoning_limit; ++i) {
+                if (cancelled && cancelled()) return {};
                 llama_token token = llama_sampler_sample(thinker.get(), context.get(), -1);
                 if (llama_vocab_is_eog(vocab, token)) break;
                 int length = llama_token_to_piece(vocab, token, thought_piece.data(), thought_piece.size(), 0, true);
@@ -120,6 +144,7 @@ public:
         bool quoted = false;
         bool started = false;
         for (int i = 0; i < output_limit; ++i) {
+            if (cancelled && cancelled()) return {};
             llama_token token = llama_sampler_sample(sampler.get(), context.get(), -1);
             if (llama_vocab_is_eog(vocab, token)) return result;
             int length = llama_token_to_piece(vocab, token, piece.data(), piece.size(), 0, false);
@@ -153,22 +178,32 @@ extern "C" JNIEXPORT jlong JNICALL Java_np_paisaledger_SmartEngine_open(JNIEnv *
     jlong handle = 0;
     try {
         handle = reinterpret_cast<jlong>(new LedgerModel(chars));
-    } catch (const std::exception &) {
-        // A missing or unusable model leaves manual entry available.
+    } catch (const std::exception & error) {
+        __android_log_write(ANDROID_LOG_ERROR, "KhataSnapSmart", error.what());
     }
     env->ReleaseStringUTFChars(path, chars);
     return handle;
 }
 
 extern "C" JNIEXPORT jstring JNICALL Java_np_paisaledger_SmartEngine_generate(
-        JNIEnv * env, jclass, jlong handle, jbyteArray input, jboolean metadata) {
+        JNIEnv * env, jclass, jlong handle, jbyteArray input, jboolean metadata, jobject cancelled) {
     try {
+        jclass flag_class = env->GetObjectClass(cancelled);
+        if (!flag_class) return nullptr;
+        jmethodID get = env->GetMethodID(flag_class, "get", "()Z");
+        env->DeleteLocalRef(flag_class);
+        if (!get) return nullptr;
         std::string prompt(env->GetArrayLength(input), '\0');
         env->GetByteArrayRegion(input, 0, prompt.size(), reinterpret_cast<jbyte *>(prompt.data()));
         if (env->ExceptionCheck()) return nullptr;
-        std::string result = reinterpret_cast<LedgerModel *>(handle)->parse(prompt, metadata);
+        std::string result = reinterpret_cast<LedgerModel *>(handle)->parse(prompt, metadata, [&] {
+            bool stop = env->CallBooleanMethod(cancelled, get);
+            return env->ExceptionCheck() || stop;
+        });
+        if (env->ExceptionCheck()) return nullptr;
         return env->NewStringUTF(result.c_str()); // The output grammar is ASCII.
-    } catch (const std::exception &) {
+    } catch (const std::exception & error) {
+        __android_log_write(ANDROID_LOG_ERROR, "KhataSnapSmart", error.what());
         return nullptr;
     }
 }

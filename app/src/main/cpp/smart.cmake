@@ -19,8 +19,13 @@ endif()
 add_subdirectory("${LLAMA_SOURCE}" "${CMAKE_CURRENT_BINARY_DIR}/llama" EXCLUDE_FROM_ALL)
 
 if(ANDROID)
+    # CPU inference at -O0 can leave debug builds waiting minutes for a short entry.
+    foreach(target IN ITEMS ggml-base ggml-cpu llama)
+        target_compile_options(${target} PRIVATE "$<$<CONFIG:Debug>:-O2>")
+    endforeach()
     add_library(paisa_smart SHARED ledger_llm.cpp)
     target_link_options(paisa_smart PRIVATE "-Wl,-z,max-page-size=16384" "-Wl,--exclude-libs,ALL")
+    target_link_libraries(paisa_smart PRIVATE log)
 else()
     add_executable(paisa_smart ledger_llm.cpp)
 endif()
