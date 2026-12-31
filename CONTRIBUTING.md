@@ -59,7 +59,7 @@ Run the same checks as CI before opening a pull request:
   :app:lintManualDebug :app:lintVoiceDebug :app:lintSmartDebug
 ```
 
-To run the 30-prompt LFM3 regression evaluation and the additional varied-payment cases with the exact native parser used by the app, fetch the models and build the host runner with CMake and a host C++17 compiler:
+For a one-off local LLM verification, run the 30-prompt LFM3 regression evaluation and the additional varied-payment cases with the exact native parser used by the app. These are opt-in checks, not CI or release gates. Fetch the models and build the host runner with CMake and a host C++17 compiler:
 
 ```sh
 cmake -S app/src/main/cpp -B build/smart-host -DCMAKE_BUILD_TYPE=Release \
@@ -132,7 +132,7 @@ export KHATASNAP_KEY_PASSWORD='...'
 
 Without those variables, Gradle produces an unsigned release build, which cannot be installed on a device.
 
-CI runs on pushes and on every pull request, including the real bundled-model evaluation. See `.github/workflows/ci.yml`.
+CI runs builds, regular unit tests, and lint on pushes and on every pull request. It does not run LLM inference evaluations. See `.github/workflows/ci.yml`.
 
 ## Contributors
 

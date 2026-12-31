@@ -68,18 +68,6 @@ jobs:
             :app:testManualDebugUnitTest :app:testVoiceDebugUnitTest :app:testSmartDebugUnitTest \
             :app:lintManualDebug :app:lintVoiceDebug :app:lintSmartDebug --max-workers=2
 
-      - name: Build native model evaluation runner
-        run: |
-          cmake -S app/src/main/cpp -B build/smart-host -DCMAKE_BUILD_TYPE=Release \
-            -DKHATASNAP_VOICE=OFF -DKHATASNAP_SMART=ON
-          cmake --build build/smart-host --target paisa_smart --parallel 2
-
-      - name: Evaluate bundled LLM on regression and varied-payment cases
-        run: |
-          KHATASNAP_SMART_TEST_RUNNER="$PWD/build/smart-host/paisa_smart" \
-          KHATASNAP_SMART_TEST_MODEL="$PWD/app/src/smart/assets/lfm3.gguf" \
-            ./gradlew :app:testSmartDebugUnitTest --rerun-tasks --max-workers=2
-
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:

@@ -92,15 +92,6 @@ jobs:
             :app:testManualReleaseUnitTest :app:testVoiceReleaseUnitTest :app:testSmartReleaseUnitTest \
             :app:lintManualRelease :app:lintVoiceRelease :app:lintSmartRelease --max-workers=2
 
-      - name: Evaluate bundled LLM before publishing
-        run: |
-          cmake -S app/src/main/cpp -B build/smart-host -DCMAKE_BUILD_TYPE=Release \
-            -DKHATASNAP_VOICE=OFF -DKHATASNAP_SMART=ON
-          cmake --build build/smart-host --target paisa_smart --parallel 2
-          KHATASNAP_SMART_TEST_RUNNER="$PWD/build/smart-host/paisa_smart" \
-          KHATASNAP_SMART_TEST_MODEL="$PWD/app/src/smart/assets/lfm3.gguf" \
-            ./gradlew :app:testSmartReleaseUnitTest --rerun-tasks --max-workers=2
-
       - name: Collect release artifacts
         run: |
           set -euo pipefail

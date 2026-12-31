@@ -49,7 +49,7 @@ The content layout is adapted from the [shared UX Pilot reference](https://uxpil
 
 Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) for setup, testing, privacy constraints, and the release process, and see [CONTRIBUTORS.md](CONTRIBUTORS.md).
 
-CI builds, tests, and lints all three editions on pushes and pull requests, then runs the bundled LLM regression and varied-payment evaluations. Pushing a tag that matches `versionName` runs `.github/workflows/release.yml`, which builds signed APKs and app bundles, verifies the bundled LLM, and publishes all three editions with `updates.json` to GitHub Releases.
+CI builds, runs regular unit tests, and lints all three editions on pushes and pull requests. LLM inference evaluations are local, opt-in checks, not CI or release gates. Pushing a tag that matches `versionName` runs `.github/workflows/release.yml`, which builds signed APKs and app bundles and publishes all three editions with `updates.json` to GitHub Releases.
 
 ## Speech models
 
