@@ -1,0 +1,15 @@
+Paisa Ledger uses whisper.cpp v1.8.3 under the MIT license.
+https://github.com/ggml-org/whisper.cpp/tree/v1.8.3
+
+The bundled Q4 model is Anurag9817's GGML conversion of Dragneel's
+Nepali fine-tune of OpenAI Whisper Small, distributed under Apache 2.0.
+https://huggingface.co/Anurag9817/whisper-small-nepali-ggml
+https://huggingface.co/Dragneel/whisper-small-nepali
+
+ZXing Core and AndroidX Core are distributed under Apache 2.0.
+
+The English dictation mode uses TinyASR (Apache 2.0), the Telegram
+English/Russian/Ukrainian INT4 model pack (English decoder), and Silero VAD (MIT).
+https://github.com/dkaraush/tinyasr/tree/c2e03f26442ab2e4b9e14c3919a85eede2f86d84
+https://huggingface.co/TelegramMessenger/TinyASR
+https://github.com/snakers4/silero-vad
