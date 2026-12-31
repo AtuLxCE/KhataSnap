@@ -27,14 +27,15 @@ final class LedgerStore extends SQLiteOpenHelper {
         {"entries", "id", "kind", "category", "paisa", "note", "day", "wallet"},
         {"feedback", "phrase", "kind", "category", "updated"},
         {"word_feedback", "heard", "corrected", "updated"},
-        {"qr", "id", "label", "file"}
+        {"qr", "id", "label", "file"},
+        {"category_styles", "category_id", "label", "icon"}
     };
 
     record Entry(long id, Kind kind, Category category, long paisa, String note, String day, String wallet) {}
     record Qr(long id, String label, String file) {}
 
     LedgerStore(Context context) {
-        super(context, "ledger.db", null, 4);
+        super(context, "ledger.db", null, 5);
     }
 
     @Override public void onCreate(SQLiteDatabase db) {
@@ -47,6 +48,7 @@ final class LedgerStore extends SQLiteOpenHelper {
         db.execSQL("CREATE TABLE qr (id INTEGER PRIMARY KEY, label TEXT NOT NULL, file TEXT UNIQUE NOT NULL)");
         createCorrections(db);
         createCategories(db);
+        createCategoryStyles(db);
     }
 
     private void createCorrections(SQLiteDatabase db) {
@@ -58,10 +60,15 @@ final class LedgerStore extends SQLiteOpenHelper {
             + " label TEXT NOT NULL, name_key TEXT NOT NULL, UNIQUE(kind, name_key))");
     }
 
+    private void createCategoryStyles(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE category_styles (category_id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL, icon TEXT NOT NULL)");
+    }
+
     @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
         if (oldVersion < 2) createCorrections(db);
         if (oldVersion < 3) db.execSQL("ALTER TABLE entries ADD COLUMN wallet TEXT NOT NULL DEFAULT 'Cash'");
         if (oldVersion < 4) createCategories(db);
+        if (oldVersion < 5) createCategoryStyles(db);
     }
 
     List<Category> customCategories() {
@@ -76,17 +83,88 @@ final class LedgerStore extends SQLiteOpenHelper {
     }
 
     void addCategory(String name, Kind kind) {
+        addCategory(name, kind, "tag");
+    }
+
+    void addCategory(String name, Kind kind, String icon) {
+        CategoryAppearance.validate(icon);
         Category category = Category.newCustom(name, kind);
-        ContentValues values = new ContentValues();
-        values.put("category_id", category.id());
-        values.put("kind", category.kind().name());
-        values.put("label", category.label());
-        values.put("name_key", Category.nameKey(category.label()));
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
         try {
-            getWritableDatabase().insertOrThrow("custom_categories", null, values);
+            for (Category other : Category.builtIns()) {
+                if (other.appliesTo(kind) && Category.nameKey(categoryLabel(other)).equals(Category.nameKey(category.label()))) {
+                    throw new IllegalArgumentException("A category with this name already exists.");
+                }
+            }
+            ContentValues values = new ContentValues();
+            values.put("category_id", category.id());
+            values.put("kind", category.kind().name());
+            values.put("label", category.label());
+            values.put("name_key", Category.nameKey(category.label()));
+            try {
+                db.insertOrThrow("custom_categories", null, values);
+                putCategoryStyle(db, category.id(), category.label(), icon);
+            } catch (SQLiteConstraintException error) {
+                throw new IllegalArgumentException("A category with this name already exists.", error);
+            }
+            db.setTransactionSuccessful();
+        } finally { db.endTransaction(); }
+    }
+
+    String categoryLabel(Category category) { return categoryStyle(category, "label", category.label()); }
+    String categoryIcon(Category category) { return categoryStyle(category, "icon", CategoryAppearance.defaultIcon(category)); }
+
+    private String categoryStyle(Category category, String column, String fallback) {
+        try (Cursor cursor = getReadableDatabase().query("category_styles", new String[]{column},
+            "category_id = ?", new String[]{category.id()}, null, null, null)) {
+            return cursor.moveToFirst() ? cursor.getString(0) : fallback;
+        }
+    }
+
+    void editCategory(Category category, String label, String icon) {
+        CategoryAppearance.validate(icon);
+        String name = label.replaceAll("[\\p{Zs} ]+", " ").trim();
+        if (name.isEmpty() || name.length() > Category.MAX_NAME || name.chars().anyMatch(Character::isISOControl)) {
+            throw new IllegalArgumentException("Enter a single-line category name of up to " + Category.MAX_NAME + " characters.");
+        }
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            for (Category other : Category.builtIns()) {
+                if (!other.id().equals(category.id()) && (category.kind() == null || other.appliesTo(category.kind()))
+                    && Category.nameKey(categoryLabel(other)).equals(Category.nameKey(name))) {
+                    throw new IllegalArgumentException("A category with this name already exists.");
+                }
+            }
+            for (Category other : customCategories()) {
+                if (!other.id().equals(category.id()) && (category.kind() == null || other.kind() == category.kind())
+                    && Category.nameKey(categoryLabel(other)).equals(Category.nameKey(name))) {
+                    throw new IllegalArgumentException("A category with this name already exists.");
+                }
+            }
+            if (category.isCustom()) {
+                Category.custom(category.id(), name, category.kind());
+                ContentValues values = new ContentValues();
+                values.put("label", name);
+                values.put("name_key", Category.nameKey(name));
+                if (db.update("custom_categories", values, "category_id = ?", new String[]{category.id()}) != 1) {
+                    throw new IllegalStateException("Category is no longer available");
+                }
+            }
+            putCategoryStyle(db, category.id(), name, icon);
+            db.setTransactionSuccessful();
         } catch (SQLiteConstraintException error) {
             throw new IllegalArgumentException("A category with this name already exists.", error);
-        }
+        } finally { db.endTransaction(); }
+    }
+
+    private void putCategoryStyle(SQLiteDatabase db, String id, String label, String icon) {
+        ContentValues values = new ContentValues();
+        values.put("category_id", id);
+        values.put("label", label);
+        values.put("icon", icon);
+        db.insertWithOnConflict("category_styles", null, values, SQLiteDatabase.CONFLICT_REPLACE);
     }
 
     List<Entry> entries(String from, String until, int limit) {
@@ -257,7 +335,8 @@ final class LedgerStore extends SQLiteOpenHelper {
             List<Qr> previousCodes = codes();
             Map<String, Category> customCategories = new HashMap<>();
             for (String[] table : BACKUP_TABLES) {
-                JSONArray rows = data.getJSONArray(table[0]);
+                JSONArray rows = "category_styles".equals(table[0]) ? data.optJSONArray(table[0]) : data.getJSONArray(table[0]);
+                if (rows == null) rows = new JSONArray();
                 db.delete(table[0], null, null);
                 for (int index = 0; index < rows.length(); index++) {
                     JSONObject row = rows.getJSONObject(index);
@@ -292,6 +371,16 @@ final class LedgerStore extends SQLiteOpenHelper {
                         if (!category.appliesTo(Kind.valueOf(values.getAsString("kind")))) {
                             throw new JSONException("Category does not match transaction type");
                         }
+                    }
+                    if ("category_styles".equals(table[0])) {
+                        String id = values.getAsString("category_id");
+                        Category category = customCategories.get(id);
+                        if (category == null) category = Category.builtIn(id);
+                        String label = values.getAsString("label");
+                        if (label.isBlank() || label.length() > Category.MAX_NAME || label.chars().anyMatch(Character::isISOControl)) {
+                            throw new JSONException("Invalid category label");
+                        }
+                        CategoryAppearance.validate(values.getAsString("icon"));
                     }
                     db.insertOrThrow(table[0], null, values);
                 }

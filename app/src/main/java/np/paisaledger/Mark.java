@@ -42,6 +42,86 @@ final class Mark extends View {
         canvas.translate((getWidth() - side) / 2, (getHeight() - side) / 2);
         canvas.scale(side / 24, side / 24);
         switch (icon) {
+            case "food" -> {
+                line(canvas, 5, 3, 5, 9, 9, 9, 9, 3);
+                line(canvas, 7, 3, 7, 21);
+                line(canvas, 18, 3, 15, 9, 15, 13, 18, 13, 18, 21);
+            }
+            case "transport" -> {
+                canvas.drawRoundRect(4, 4, 20, 18, 3, 3, pen);
+                line(canvas, 4, 11, 20, 11);
+                line(canvas, 7, 18, 7, 21);
+                line(canvas, 17, 18, 17, 21);
+                canvas.drawCircle(8, 15, 1, pen);
+                canvas.drawCircle(16, 15, 1, pen);
+            }
+            case "cart" -> {
+                line(canvas, 2, 4, 5, 4, 8, 16, 19, 16);
+                line(canvas, 6, 7, 22, 7, 20, 13, 8, 13);
+                canvas.drawCircle(9, 20, 1, pen);
+                canvas.drawCircle(18, 20, 1, pen);
+            }
+            case "bag" -> {
+                canvas.drawRoundRect(4, 7, 20, 21, 2, 2, pen);
+                canvas.drawArc(8, 2, 16, 12, 180, 180, false, pen);
+            }
+            case "health" -> {
+                canvas.drawRoundRect(3, 3, 21, 21, 4, 4, pen);
+                line(canvas, 12, 7, 12, 17);
+                line(canvas, 7, 12, 17, 12);
+            }
+            case "book" -> {
+                line(canvas, 12, 5, 4, 3, 3, 18, 12, 21, 21, 18, 20, 3, 12, 5, 12, 21);
+            }
+            case "cash" -> {
+                canvas.drawRoundRect(2, 5, 22, 19, 2, 2, pen);
+                canvas.drawCircle(12, 12, 3, pen);
+                line(canvas, 5, 10, 5, 14);
+                line(canvas, 19, 10, 19, 14);
+            }
+            case "briefcase" -> {
+                canvas.drawRoundRect(3, 7, 21, 21, 2, 2, pen);
+                line(canvas, 8, 7, 8, 3, 16, 3, 16, 7);
+                line(canvas, 3, 12, 12, 15, 21, 12);
+            }
+            case "gift" -> {
+                canvas.drawRect(3, 8, 21, 12, pen);
+                line(canvas, 5, 12, 5, 21, 19, 21, 19, 12);
+                line(canvas, 12, 8, 12, 21);
+                canvas.drawOval(5, 2, 12, 8, pen);
+                canvas.drawOval(12, 2, 19, 8, pen);
+            }
+            case "wallet" -> {
+                canvas.drawRoundRect(3, 5, 21, 20, 3, 3, pen);
+                canvas.drawRoundRect(14, 10, 22, 15, 1, 1, pen);
+            }
+            case "bank" -> {
+                line(canvas, 3, 8, 12, 3, 21, 8, 3, 8);
+                for (int x : new int[]{6, 12, 18}) line(canvas, x, 11, x, 18);
+                line(canvas, 3, 21, 21, 21);
+            }
+            case "leaf" -> {
+                line(canvas, 4, 20, 17, 7);
+                canvas.drawArc(4, 3, 21, 20, 0, 270, false, pen);
+                line(canvas, 21, 12, 21, 3, 12, 3);
+            }
+            case "star" -> line(canvas, 12, 3, 15, 9, 22, 10, 17, 15, 18, 22, 12, 18, 6, 22, 7, 15, 2, 10, 9, 9, 12, 3);
+            case "tag" -> {
+                line(canvas, 3, 3, 12, 3, 22, 13, 13, 22, 3, 12, 3, 3);
+                canvas.drawCircle(8, 8, 1, pen);
+            }
+            case "calendar" -> {
+                canvas.drawRoundRect(3, 5, 21, 21, 2, 2, pen);
+                line(canvas, 7, 3, 7, 7);
+                line(canvas, 17, 3, 17, 7);
+                line(canvas, 3, 10, 21, 10);
+            }
+            case "cheque" -> {
+                canvas.drawRoundRect(2, 5, 22, 19, 2, 2, pen);
+                line(canvas, 5, 9, 11, 9);
+                line(canvas, 5, 15, 11, 15);
+                line(canvas, 14, 14, 16, 16, 20, 11);
+            }
             case "home" -> {
                 line(canvas, 3, 11, 12, 4, 21, 11);
                 line(canvas, 5, 10, 5, 20, 19, 20, 19, 10);

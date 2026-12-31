@@ -6,8 +6,6 @@ import static np.paisaledger.TransactionParser.Kind;
 import android.Manifest;
 import android.animation.ValueAnimator;
 import android.app.Activity;
-import android.app.AlertDialog;
-import android.app.DatePickerDialog;
 import android.app.Dialog;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
@@ -43,16 +41,13 @@ import android.view.Window;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.animation.PathInterpolator;
-import android.widget.ArrayAdapter;
 import android.widget.CheckBox;
 import android.widget.CompoundButton;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.RadioButton;
-import android.widget.RadioGroup;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
-import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 import androidx.core.content.FileProvider;
@@ -133,7 +128,9 @@ public final class MainActivity extends Activity {
     private ValueAnimator pageMotion;
     private Dialog qrDialog;
     private Dialog settingsDialog;
-    private AlertDialog backupProgress;
+    private EntryEditor entryDialog;
+    private Dialog backupProgress;
+    private final List<Dialog> popups = new ArrayList<>();
     private BackupOperation backupOperation;
     private record BackupOperation(boolean export, CompletableFuture<Boolean> done) {}
     private Dialog smartDialog;
@@ -191,10 +188,8 @@ public final class MainActivity extends Activity {
                 updateSettings();
             } else if (!BuildConfig.DEBUG && Intent.ACTION_MAIN.equals(getIntent().getAction())
                 && AppUpdates.shouldPrompt(this)) {
-                new AlertDialog.Builder(this).setTitle("KhataSnap update ready")
-                    .setMessage("Open App updates to finish installing the downloaded update.")
-                    .setPositiveButton("App updates", (dialog, button) -> updateSettings())
-                    .setNegativeButton("Later", null).show();
+                messagePanel("KhataSnap update ready", "Open App updates to finish installing the downloaded update.",
+                    "App updates", this::updateSettings, "Later");
             }
         }
     }
@@ -242,6 +237,8 @@ public final class MainActivity extends Activity {
         if (pageMotion != null) pageMotion.cancel();
         if (qrDialog != null) qrDialog.dismiss();
         if (settingsDialog != null) settingsDialog.dismiss();
+        if (entryDialog != null) entryDialog.dismiss();
+        for (Dialog popup : new ArrayList<>(popups)) popup.dismiss();
         if (backupProgress != null) backupProgress.dismiss();
         if (voice != null) voice.close();
         cancelConnectionTest();
@@ -542,19 +539,19 @@ public final class MainActivity extends Activity {
         LinearLayout card = row();
         card.setPadding(0, dp(20), 0, dp(20));
         card.setBackground(tappable(colors.page(), 0));
-        LinearLayout icon = iconBox(income ? "down" : "up", colors.tint(),
+        LinearLayout icon = iconBox(store.categoryIcon(entry.category()), colors.tint(),
             income ? colors.accent() : colors.expense(), 48);
         icon.setBackground(shape(colors.tint(), 24));
         card.addView(icon);
         LinearLayout words = column();
         words.setPadding(dp(16), 0, dp(8), 0);
         boolean hasNote = !entry.note().isBlank();
-        TextView name = add(words, hasNote ? entry.note() : entry.category().label(), 18, colors.ink(), true, 0);
+        TextView name = add(words, hasNote ? entry.note() : store.categoryLabel(entry.category()), 18, colors.ink(), true, 0);
         name.setMaxLines(1);
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
         String date = LocalDate.parse(entry.day()).format(DAY);
         String detail = tab == Tab.ACTIVITY ? (income ? "Income" : "Expense") : date;
-        add(words, (hasNote ? entry.category().label() + " · " + detail : detail) + " · " + entry.wallet(), 14, colors.muted(), false, 4);
+        add(words, (hasNote ? store.categoryLabel(entry.category()) + " · " + detail : detail) + " · " + entry.wallet(), 14, colors.muted(), false, 4);
         card.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
         String amount = figuresVisible ? (income ? "+" : "−") + currency(entry.paisa()).substring(4) : HIDDEN_FIGURE;
         TextView value = text(amount, 18,
@@ -725,10 +722,8 @@ public final class MainActivity extends Activity {
     }
 
     private void qrImportOptions() {
-        LinearLayout options = column();
-        options.setPadding(dp(24), dp(8), dp(24), dp(20));
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Add a QR")
-            .setView(options).setNegativeButton("Close", null).create();
+        Dialog dialog = new Dialog(this);
+        LinearLayout options = settingsPanel(dialog, "Add a QR");
         place(options, action("Choose from gallery", "qr", colors.ink(), colors.page(), () -> {
             dialog.dismiss();
             pickImage();
@@ -737,7 +732,8 @@ public final class MainActivity extends Activity {
         add(options, "From a bank or wallet app", 18, colors.ink(), true, 20);
         add(options, "1. Open your QR in that app\n2. Tap Share\n3. Choose KhataSnap",
             16, colors.muted(), false, 12);
-        dialog.show();
+        place(options, action("Close", null, colors.surface(), colors.ink(), dialog::dismiss), 16);
+        showPopup(dialog, null);
     }
 
     private void record(boolean smart) {
@@ -804,11 +800,8 @@ public final class MainActivity extends Activity {
     }
 
     private void noVoiceEntry(Runnable onEdit) {
-        AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle("No transaction found")
-            .setMessage("Say one completed transaction with an amount, such as “I paid 250 rupees for lunch.”")
-            .setNegativeButton("Close", null);
-        if (onEdit != null) dialog.setPositiveButton("Edit transcript", (view, button) -> onEdit.run());
-        dialog.show();
+        messagePanel("No transaction found", "Say one completed transaction with an amount, such as “I paid 250 rupees for lunch.”",
+            onEdit == null ? null : "Edit transcript", onEdit, "Close");
     }
 
     private void smartEntry() {
@@ -849,18 +842,14 @@ public final class MainActivity extends Activity {
     }
 
     private void smartTextEntry() {
-        LinearLayout body = column();
-        body.setPadding(dp(21), dp(8), dp(21), 0);
+        Dialog dialog = new Dialog(this);
+        LinearLayout body = settingsPanel(dialog, "Smart entry");
         EditText entry = field("e.g. Yesterday I paid 3 bus fares at NPR 75 each via eSewa", "",
             InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE, 500);
         entry.setMinLines(3);
         body.addView(entry);
-        AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle("Smart entry")
-            .setView(body).setNegativeButton("Cancel", null).setPositiveButton("Review", null);
-        AlertDialog dialog = builder.create();
         dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
-        dialog.show();
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+        place(body, action("Review", null, colors.ink(), colors.page(), () -> {
             String description = entry.getText().toString().trim();
             if (description.isEmpty()) {
                 entry.setError("Enter a transaction description.");
@@ -868,7 +857,9 @@ public final class MainActivity extends Activity {
             }
             dialog.dismiss();
             parseSmartEntry(description, null, null);
-        });
+        }), 16);
+        place(body, action("Cancel", null, colors.surface(), colors.ink(), dialog::dismiss), 8);
+        showPopup(dialog, null);
     }
 
     private void pickSmartImage() {
@@ -924,10 +915,12 @@ public final class MainActivity extends Activity {
         FrameLayout body = new FrameLayout(this);
         body.setPadding(dp(24), dp(12), dp(24), dp(12));
         body.addView(spinner, new FrameLayout.LayoutParams(dp(36), dp(36), Gravity.CENTER));
-        smartDialog = new AlertDialog.Builder(this).setTitle("Reading entry…")
-            .setView(body)
-            .setOnCancelListener(dialog -> cancelSmartParse())
-            .setNegativeButton("Cancel", (dialog, button) -> cancelSmartParse()).show();
+        smartDialog = new Dialog(this);
+        LinearLayout panel = settingsPanel(smartDialog, "Reading entry…");
+        place(panel, body, 12);
+        place(panel, action("Cancel", null, colors.surface(), colors.ink(), this::cancelSmartParse), 16);
+        smartDialog.setOnCancelListener(dialog -> cancelSmartParse());
+        showPopup(smartDialog, null);
         LocalDate today = LocalDate.now(NEPAL);
         openAiWork.execute(() -> {
             List<SmartParser.Suggestion> result = List.of();
@@ -955,15 +948,11 @@ public final class MainActivity extends Activity {
                 smartDialog = null;
                 if (!foreground) return;
                 if (message != null || suggestions.isEmpty()) {
-                    new AlertDialog.Builder(this)
-                        .setTitle(message != null ? "Couldn’t read this entry" : "No transaction found")
-                        .setMessage(message != null ? message : image == null
+                    messagePanel(message != null ? "Couldn’t read this entry" : "No transaction found",
+                        message != null ? message : image == null
                             ? "Describe a completed transaction with an amount in NPR."
-                            : "Choose an image that shows a completed NPR payment.")
-                        .setNegativeButton("Close", null)
-                        .setPositiveButton("Enter manually", (dialog, button) ->
-                            entryEditor(null, heard, null, description, false, null))
-                        .show();
+                            : "Choose an image that shows a completed NPR payment.",
+                        "Enter manually", () -> entryEditor(null, heard, null, description, false, null), "Close");
                 } else reviewSmartEntries(description, suggestions, 0, heard);
             });
         });
@@ -988,189 +977,43 @@ public final class MainActivity extends Activity {
                              String description, boolean learnCategories, Runnable onSaved) {
         boolean fromVoice = heard != null;
         boolean editing = existing != null;
-        List<TransactionParser.Preference> preferences = learnCategories ? store.preferences() : List.of();
         TransactionParser.Draft parsed = smart != null ? smart.draft()
             : editing ? new TransactionParser.Draft(existing.paisa(), existing.kind(), existing.category())
             : new TransactionParser.Draft(null, Kind.EXPENSE, Category.OTHER);
 
-        LinearLayout form = column();
-        form.setPadding(dp(21), dp(5), dp(21), dp(12));
-        add(form, "Amount (NPR)", 13, colors.ink(), true, 12);
-        EditText amount = field("e.g. 250.50", parsed.paisa() == null ? "" : decimal(parsed.paisa()),
-            InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL, 22);
-        form.addView(amount);
-
-        add(form, "Type", 13, colors.ink(), true, 10);
-        RadioGroup kinds = new RadioGroup(this);
-        kinds.setOrientation(RadioGroup.HORIZONTAL);
-        RadioButton expenseChoice = kindButton(kinds, "Expense");
-        RadioButton incomeChoice = kindButton(kinds, "Income");
-        form.addView(kinds, new LinearLayout.LayoutParams(-1, -2));
-
-        add(form, "Category", 13, colors.ink(), true, 8);
-        Spinner category = new Spinner(this, Spinner.MODE_DROPDOWN);
-        form.addView(category, new LinearLayout.LayoutParams(-1, -2));
-        List<Category> available = new ArrayList<>();
-        selectKind(kinds, expenseChoice, incomeChoice, parsed.kind());
-        setCategories(category, available, parsed.kind(), parsed.category());
-        kinds.setOnCheckedChangeListener((group, checkedId) -> {
-            int selection = category.getSelectedItemPosition();
-            Category selected = selection < 0 ? Category.OTHER : available.get(selection);
-            setCategories(category, available, selectedKind(kinds, expenseChoice, incomeChoice), selected);
-        });
-
-        TextView dateLabel = add(form, "Payment date", 13, colors.ink(), true, 11);
-        LocalDate[] day = {editing ? LocalDate.parse(existing.day()) : smart != null ? smart.date() : LocalDate.now(NEPAL)};
-        TextView date = text(day[0].format(DAY), 16, colors.accent(), true);
-        date.setId(View.generateViewId());
-        dateLabel.setLabelFor(date.getId());
-        date.setGravity(Gravity.CENTER_VERTICAL);
-        date.setMinHeight(dp(45));
-        date.setOnClickListener(v -> new DatePickerDialog(this,
-            (picker, year, monthIndex, dayOfMonth) -> {
-                day[0] = LocalDate.of(year, monthIndex + 1, dayOfMonth);
-                date.setText(day[0].format(DAY));
-            }, day[0].getYear(), day[0].getMonthValue() - 1, day[0].getDayOfMonth()).show());
-        form.addView(date);
-
-        add(form, "Payment source / wallet", 13, colors.ink(), true, 8);
         String suggestedWallet = smart != null && !smart.wallet().isBlank() ? smart.wallet() : defaultWallet();
-        EditText wallet = field("e.g. Cash, eSewa, Khalti, or your bank", editing ? existing.wallet() : suggestedWallet,
-            InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS, 60);
-        form.addView(wallet);
-        add(form, "Entry title", 13, colors.ink(), true, 8);
         String oldNote = editing ? existing.note() : smart != null ? smart.title() : "";
-        EditText note = field("e.g. Lunch, Bus fare, or December salary", oldNote, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE, 500);
-        note.setMaxLines(3);
-        form.addView(note);
-        CheckBox learn = new CheckBox(this);
-        CheckBox learnWord = new CheckBox(this);
-        learnWord.setText(R.string.remember_word);
-        EditText transcriptField = field("Correct any misheard words here", description == null ? "" : description,
-            InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE, 500);
-        if (description != null || fromVoice) {
-            add(form, fromVoice ? "Transcript" : "Original description", 13, colors.ink(), true, 8);
-            form.addView(transcriptField);
-        }
-        if (fromVoice) {
-            learnWord.setChecked(true);
-            learnWord.setVisibility(View.GONE);
-            place(form, learnWord, 0);
-            transcriptField.addTextChangedListener(new android.text.TextWatcher() {
-                @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
-                @Override public void onTextChanged(CharSequence text, int start, int before, int count) {
-                    boolean eligible = TransactionParser.wordCorrection(heard, description, text.toString()) != null;
-                    learnWord.setVisibility(eligible ? View.VISIBLE : View.GONE);
-                }
-                @Override public void afterTextChanged(android.text.Editable text) {}
-            });
-        }
-        if (learnCategories) {
-            place(form, action("Recheck transcript", null, colors.tint(), colors.accent(), () -> {
-                String revised = transcriptField.getText().toString();
-                SmartParser.Suggestion checked = VoiceEntryParser.parse(revised, preferences, LocalDate.now(NEPAL), wallet.getText().toString());
-                if (checked == null) { noVoiceEntry(null); return; }
-                TransactionParser.Draft updated = checked.draft();
-                amount.setText(updated.paisa() == null ? "" : decimal(updated.paisa()));
-                selectKind(kinds, expenseChoice, incomeChoice, updated.kind());
-                setCategories(category, available, updated.kind(), updated.category());
-                note.setText(checked.title());
-                wallet.setText(checked.wallet());
-                day[0] = checked.date();
-                date.setText(day[0].format(DAY));
-            }), 5);
-            learn.setText(R.string.remember_suggestions);
-            learn.setChecked(true);
-            place(form, learn, 5);
-        }
-
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(form);
-        AlertDialog.Builder builder = new AlertDialog.Builder(this)
-            .setTitle(editing ? "Edit entry" : smart != null ? "Review suggested entry"
-                : fromVoice ? "Review voice entry" : "Add entry")
-            .setView(scroll)
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Save", null);
-        if (editing) builder.setNeutralButton("Delete", (dialog, button) -> confirm("Delete this entry?",
-            "Delete", () -> {
-                store.deleteEntry(existing.id());
-                render();
-            }));
-        AlertDialog dialog = builder.create();
-        dialog.show();
-        dialog.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(button -> {
-            Long value = TransactionParser.enteredPaisa(amount.getText().toString());
-            if (value == null) {
-                amount.setError("Enter a positive NPR amount with up to two decimal places.");
-                amount.requestFocus();
-                return;
-            }
-            Kind selectedKind = selectedKind(kinds, expenseChoice, incomeChoice);
-            if (selectedKind == null) {
-                toast("Choose Expense or Income.");
-                return;
-            }
-            Category selectedCategory = available.get(category.getSelectedItemPosition());
+        if (entryDialog != null) entryDialog.dismiss();
+        entryDialog = new EntryEditor(this, colors, regularFont, strongFont, store,
+            editing ? "Edit entry" : fromVoice ? "Voice entry" : smart != null ? "Smart entry" : "Add entry",
+            parsed, oldNote, editing ? LocalDate.parse(existing.day()) : smart != null ? smart.date() : LocalDate.now(NEPAL),
+            editing ? existing.wallet() : suggestedWallet, heard, description, learnCategories, result -> {
             String key = "";
-            if (learnCategories && learn.isChecked()
-                && (parsed.kind() != selectedKind || !parsed.category().equals(selectedCategory))) {
+            if (learnCategories && result.learnCategory()
+                && (parsed.kind() != result.kind() || !parsed.category().id().equals(result.category().id()))) {
                 key = TransactionParser.learningKey(description);
             }
-            TransactionParser.WordCorrection correction = fromVoice && learnWord.isChecked()
-                ? TransactionParser.wordCorrection(heard, description, transcriptField.getText().toString()) : null;
-            String paymentSource = wallet.getText().toString().trim();
-            if (paymentSource.isEmpty()) { wallet.setError("Enter a wallet, app, bank, or Cash."); return; }
+            TransactionParser.WordCorrection correction = fromVoice && result.learnWord()
+                ? TransactionParser.wordCorrection(heard, description, result.transcript()) : null;
             try {
-                store.save(new LedgerStore.Entry(editing ? existing.id() : 0, selectedKind, selectedCategory,
-                    value, note.getText().toString().trim(), day[0].toString(), paymentSource), key, correction);
-                getSharedPreferences("entry_defaults", MODE_PRIVATE).edit().putString("wallet", paymentSource).apply();
-                dialog.dismiss();
+                store.save(new LedgerStore.Entry(editing ? existing.id() : 0, result.kind(), result.category(),
+                    result.paisa(), result.title(), result.day().toString(), result.payment()), key, correction);
+                getSharedPreferences("entry_defaults", MODE_PRIVATE).edit().putString("wallet", result.payment()).apply();
+                entryDialog.dismiss();
                 render();
                 toast(key.isEmpty() && correction == null ? "Entry saved" : "Entry saved and feedback remembered");
                 if (onSaved != null) onSaved.run();
+                return true;
             } catch (RuntimeException error) {
                 toast("Could not save the entry. Try again.");
+                return false;
             }
-        });
-    }
-
-    private RadioButton kindButton(RadioGroup group, String label) {
-        RadioButton choice = new RadioButton(this);
-        choice.setId(View.generateViewId());
-        choice.setText(label);
-        choice.setTextColor(colors.ink());
-        choice.setMinimumHeight(dp(48));
-        group.addView(choice, new RadioGroup.LayoutParams(0, -2, 1));
-        return choice;
-    }
-
-    private void selectKind(RadioGroup group, RadioButton expense, RadioButton income, Kind kind) {
-        if (kind == null) group.clearCheck();
-        else group.check(kind == Kind.EXPENSE ? expense.getId() : income.getId());
-    }
-
-    private Kind selectedKind(RadioGroup group, RadioButton expense, RadioButton income) {
-        int id = group.getCheckedRadioButtonId();
-        if (id == expense.getId()) return Kind.EXPENSE;
-        return id == income.getId() ? Kind.INCOME : null;
-    }
-
-    private void setCategories(Spinner spinner, List<Category> available, Kind kind, Category preferred) {
-        available.clear();
-        for (Category option : Category.builtIns()) {
-            if (option != Category.OTHER && (kind == null || option.appliesTo(kind))) available.add(option);
-        }
-        for (Category option : store.customCategories()) {
-            if (kind == null || option.appliesTo(kind)) available.add(option);
-        }
-        available.add(Category.OTHER);
-        List<String> labels = new ArrayList<>();
-        for (Category option : available) labels.add(option.label());
-        setAdapter(spinner, labels);
-        int index = available.indexOf(preferred);
-        spinner.setSelection(index >= 0 ? index : available.indexOf(Category.OTHER));
+        }, editing ? () -> confirm("Delete this entry?", "Delete", () -> {
+            store.deleteEntry(existing.id());
+            entryDialog.dismiss();
+            render();
+        }) : null);
+        entryDialog.show();
     }
 
     private void settings() {
@@ -1234,7 +1077,7 @@ public final class MainActivity extends Activity {
             connectionColor(connection), () -> new ConnectionEditor().show()), 0);
         place(body, settingsItem("Backup & restore", "Export or import your ledger data",
             "download", this::backupSettings), 8);
-        place(body, settingsItem("Custom categories", "Add categories for expenses and income",
+        place(body, settingsItem("Categories", "Edit names, choose icons, or add your own",
             "plus", this::categorySettings), 8);
         rule(body, 16);
         String theme = appearance.label;
@@ -1269,35 +1112,86 @@ public final class MainActivity extends Activity {
 
     private void categorySettings() {
         Dialog dialog = new Dialog(this);
-        LinearLayout body = settingsPanel(dialog, "Custom categories");
+        LinearLayout body = settingsPanel(dialog, "Categories");
         place(body, action("Add category", "plus", colors.ink(), colors.page(), this::addCategory), 12);
-        List<Category> categories = store.customCategories();
+        List<Category> categories = new ArrayList<>(Category.builtIns());
+        categories.addAll(store.customCategories());
         for (Kind kind : Kind.values()) {
-            if (categories.stream().noneMatch(category -> category.kind() == kind)) continue;
             TextView heading = add(body, kind == Kind.EXPENSE ? "Expense" : "Income", 15, colors.muted(), true, 14);
             ViewCompat.setAccessibilityHeading(heading, true);
             for (Category category : categories) {
-                if (category.kind() == kind) add(body, category.label(), 17, colors.ink(), false, 6);
+                if (category.kind() == kind) place(body, settingsItem(store.categoryLabel(category),
+                    category.isCustom() ? "Custom category · edit name and icon" : "Edit name and icon",
+                    store.categoryIcon(category), () -> categoryEditor(category)), 8);
             }
         }
+        place(body, settingsItem(store.categoryLabel(Category.OTHER), "Available for expense and income",
+            store.categoryIcon(Category.OTHER), () -> categoryEditor(Category.OTHER)), 12);
+        place(body, action("Done", null, colors.ink(), colors.page(), dialog::dismiss), 16);
         showSettingsPanel(dialog, null);
     }
 
-    private void addCategory() {
+    private void addCategory() { categoryEditor(null); }
+
+    private void categoryEditor(Category existing) {
         Dialog dialog = new Dialog(this);
-        LinearLayout body = settingsPanel(dialog, "Add category");
-        EditText name = labeledField(body, "Category name", "e.g. Pet care", "",
+        LinearLayout body = settingsPanel(dialog, existing == null ? "Add category" : "Edit category");
+        EditText name = labeledField(body, "Category name", "e.g. Pet care", existing == null ? "" : store.categoryLabel(existing),
             InputType.TYPE_TEXT_FLAG_CAP_WORDS, Category.MAX_NAME);
-        RadioGroup kinds = new RadioGroup(this);
-        kinds.setOrientation(RadioGroup.HORIZONTAL);
-        RadioButton expense = kindButton(kinds, "Expense");
-        RadioButton income = kindButton(kinds, "Income");
-        kinds.check(expense.getId());
-        place(body, kinds, 8);
+        Kind[] kind = {existing == null ? Kind.EXPENSE : existing.kind()};
+        if (existing == null) {
+            LinearLayout types = row();
+            Runnable[] draw = new Runnable[1];
+            draw[0] = () -> {
+                types.removeAllViews();
+                for (Kind option : Kind.values()) {
+                    LinearLayout choice = action(option == Kind.EXPENSE ? "Expense" : "Income", null,
+                        kind[0] == option ? colors.tint() : colors.surface(), colors.ink(), () -> {
+                            kind[0] = option; draw[0].run();
+                        });
+                    choice.setSelected(kind[0] == option);
+                    LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -2, 1);
+                    if (option == Kind.EXPENSE) params.rightMargin = dp(8);
+                    types.addView(choice, params);
+                }
+            };
+            draw[0].run(); place(body, types, 12);
+        } else add(body, kind[0] == null ? "Expense and income" : kind[0] == Kind.EXPENSE ? "Expense category" : "Income category",
+            13, colors.muted(), false, 8);
+        String[] selectedIcon = {existing == null ? "tag" : store.categoryIcon(existing)};
+        add(body, "Icon", 13, colors.muted(), true, 16);
+        LinearLayout icons = column();
+        Runnable[] drawIcons = new Runnable[1];
+        drawIcons[0] = () -> {
+            icons.removeAllViews();
+            for (int start = 0; start < CategoryAppearance.ICONS.size(); start += 3) {
+                LinearLayout line = row();
+                for (int i = start; i < Math.min(start + 3, CategoryAppearance.ICONS.size()); i++) {
+                    String symbol = CategoryAppearance.ICONS.get(i);
+                    String label = CategoryAppearance.NAMES.get(i);
+                    boolean selected = symbol.equals(selectedIcon[0]);
+                    LinearLayout item = column(); item.setGravity(Gravity.CENTER);
+                    item.setPadding(dp(4), dp(10), dp(4), dp(10));
+                    item.setBackground(tappable(selected ? colors.tint() : colors.page(), 12));
+                    item.addView(new Mark(this, symbol, selected ? colors.accent() : colors.ink()),
+                        new LinearLayout.LayoutParams(dp(24), dp(24)));
+                    TextView caption = add(item, label, 12, selected ? colors.accent() : colors.muted(), false, 4);
+                    caption.setGravity(Gravity.CENTER);
+                    item.setSelected(selected); item.setFocusable(true);
+                    item.setContentDescription(label + (selected ? ", selected" : ""));
+                    item.setOnClickListener(view -> { selectedIcon[0] = symbol; drawIcons[0].run(); });
+                    line.addView(item, new LinearLayout.LayoutParams(0, -2, 1));
+                }
+                icons.addView(line);
+            }
+        };
+        drawIcons[0].run(); place(body, icons, 8);
         place(body, action("Save", null, colors.ink(), colors.page(), () -> {
             try {
-                store.addCategory(name.getText().toString(), selectedKind(kinds, expense, income));
+                if (existing == null) store.addCategory(name.getText().toString(), kind[0], selectedIcon[0]);
+                else store.editCategory(existing, name.getText().toString(), selectedIcon[0]);
                 dialog.dismiss();
+                render();
                 categorySettings();
             } catch (IllegalArgumentException error) {
                 name.setError(error.getMessage());
@@ -1306,6 +1200,7 @@ public final class MainActivity extends Activity {
                 toast("Couldn’t save the category.");
             }
         }), 12);
+        place(body, action("Cancel", null, colors.surface(), colors.ink(), this::categorySettings), 8);
         showSettingsPanel(dialog, null);
     }
 
@@ -1334,11 +1229,9 @@ public final class MainActivity extends Activity {
     }
 
     private void confirmBackupRestore(Uri file) {
-        new AlertDialog.Builder(this).setTitle("Restore this backup?")
-            .setMessage("This replaces your current transactions, custom categories, saved QR codes, and learned voice suggestions.")
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Restore", (dialog, button) -> runBackup(file, false))
-            .show();
+        messagePanel("Restore this backup?",
+            "This replaces your current transactions, categories, saved QR codes, and learned voice suggestions.",
+            "Restore", () -> runBackup(file, false), "Cancel");
     }
 
     private void runBackup(Uri file, boolean export) {
@@ -1363,8 +1256,11 @@ public final class MainActivity extends Activity {
         FrameLayout progress = new FrameLayout(this);
         progress.setPadding(0, dp(16), 0, dp(20));
         progress.addView(spinner, new FrameLayout.LayoutParams(dp(32), dp(32), Gravity.CENTER));
-        backupProgress = new AlertDialog.Builder(this).setTitle(export ? "Exporting backup…" : "Restoring backup…")
-            .setView(progress).setCancelable(false).show();
+        backupProgress = new Dialog(this);
+        LinearLayout body = settingsPanel(backupProgress, export ? "Exporting backup…" : "Restoring backup…");
+        place(body, progress, 12);
+        backupProgress.setCancelable(false);
+        showPopup(backupProgress, null);
         operation.done().whenComplete((result, error) -> runOnUiThread(() -> {
             if (isDestroyed() || isFinishing()) return;
             backupProgress.dismiss();
@@ -1471,8 +1367,7 @@ public final class MainActivity extends Activity {
         }
 
         private void clear() {
-            new AlertDialog.Builder(MainActivity.this).setTitle("Clear saved connection?")
-                .setNegativeButton("Cancel", null).setPositiveButton("Clear", (confirmation, which) -> {
+            confirm("Clear saved connection?", "Clear", () -> {
                     try {
                         openAiSettings.clear();
                         cancelConnectionTest();
@@ -1481,7 +1376,7 @@ public final class MainActivity extends Activity {
                     } catch (IOException error) {
                         toast("Couldn’t clear the connection. Try again.");
                     }
-                }).show();
+                });
         }
 
         private void submit(boolean test) {
@@ -2082,24 +1977,13 @@ public final class MainActivity extends Activity {
 
     private void nameQr(File staged, LedgerStore.Qr existing) {
         pendingQr = staged;
-        LinearLayout form = column();
-        form.setPadding(dp(21), dp(7), dp(21), dp(7));
+        Dialog dialog = new Dialog(this);
+        LinearLayout form = settingsPanel(dialog, existing == null ? "Name this QR code" : "Rename QR code");
         EditText label = field("e.g. Nabil Bank or eSewa", existing == null ? "" : existing.label(),
             InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS, 60);
         label.setSingleLine(true);
         form.addView(label);
-        AlertDialog dialog = new AlertDialog.Builder(this)
-            .setTitle(existing == null ? "Name this QR code" : "Rename QR code")
-            .setView(form)
-            .setPositiveButton("Save", null)
-            .setNegativeButton("Cancel", null)
-            .create();
-        dialog.setOnDismissListener(ignored -> {
-            pendingQr = null;
-            if (staged != null) staged.delete();
-        });
-        dialog.show();
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+        place(form, action("Save", null, colors.ink(), colors.page(), () -> {
             String name = label.getText().toString().trim();
             if (name.isEmpty()) {
                 label.setError("Enter a label for this QR code.");
@@ -2128,6 +2012,11 @@ public final class MainActivity extends Activity {
             } catch (IOException | RuntimeException error) {
                 toast("Could not save the QR code. Try again.");
             }
+        }), 16);
+        place(form, action("Cancel", null, colors.surface(), colors.ink(), dialog::dismiss), 8);
+        showPopup(dialog, () -> {
+            pendingQr = null;
+            if (staged != null) staged.delete();
         });
     }
 
@@ -2280,8 +2169,30 @@ public final class MainActivity extends Activity {
     }
 
     private void confirm(String title, String action, Runnable task) {
-        new AlertDialog.Builder(this).setTitle(title).setNegativeButton("Cancel", null)
-            .setPositiveButton(action, (dialog, button) -> task.run()).show();
+        messagePanel(title, "", action, task, "Cancel");
+    }
+
+    private void messagePanel(String title, String message, String positive, Runnable task, String negative) {
+        Dialog dialog = new Dialog(this);
+        LinearLayout body = settingsPanel(dialog, title);
+        if (!message.isEmpty()) add(body, message, 15, colors.muted(), false, 12);
+        if (positive != null) place(body, action(positive, null, colors.ink(), colors.page(), () -> {
+            dialog.dismiss();
+            task.run();
+        }), 16);
+        place(body, action(negative, null, colors.surface(), colors.ink(), dialog::dismiss), 8);
+        showPopup(dialog, null);
+    }
+
+    private void showPopup(Dialog dialog, Runnable onDismiss) {
+        popups.add(dialog);
+        dialog.setOnDismissListener(ignored -> {
+            popups.remove(dialog);
+            if (onDismiss != null) onDismiss.run();
+        });
+        dialog.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        dialog.show();
+        sizeSettingsPanel(dialog);
     }
 
     private List<LedgerStore.Entry> monthEntries(YearMonth selected) {
@@ -2422,21 +2333,21 @@ public final class MainActivity extends Activity {
     private EditText field(String hint, String value, int input, int length) {
         EditText field = new EditText(this);
         field.setTextSize(16);
+        field.setTypeface(regularFont);
         field.setTextColor(colors.ink());
         field.setHintTextColor(colors.muted());
         field.setHint(hint);
         field.setInputType(input);
         field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(length)});
         field.setText(value);
-        field.setMinimumHeight(dp(46));
+        field.setMinimumHeight(dp(48));
+        field.setPadding(0, dp(14), 0, dp(14));
+        android.graphics.drawable.LayerDrawable underline = new android.graphics.drawable.LayerDrawable(
+            new android.graphics.drawable.Drawable[]{new ColorDrawable(Color.TRANSPARENT), new ColorDrawable(colors.border())});
+        underline.setLayerHeight(1, dp(1));
+        underline.setLayerGravity(1, Gravity.BOTTOM);
+        field.setBackground(underline);
         return field;
-    }
-
-    private void setAdapter(Spinner spinner, List<String> labels) {
-        ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, labels);
-        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        spinner.setMinimumHeight(dp(42));
-        spinner.setAdapter(adapter);
     }
 
     private LinearLayout action(String label, String icon, int fill, int foreground, Runnable click) {
