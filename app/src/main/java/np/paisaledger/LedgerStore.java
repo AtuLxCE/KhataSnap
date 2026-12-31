@@ -13,16 +13,17 @@ import java.util.Map;
 
 final class LedgerStore extends SQLiteOpenHelper {
     record Entry(long id, TransactionParser.Kind kind, TransactionParser.Category category,
-                 long paisa, String note, String day) {}
+                 long paisa, String note, String day, String wallet) {}
     record Qr(long id, String label, String file) {}
 
     LedgerStore(Context context) {
-        super(context, "ledger.db", null, 2);
+        super(context, "ledger.db", null, 3);
     }
 
     @Override public void onCreate(SQLiteDatabase db) {
         db.execSQL("CREATE TABLE entries (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, category TEXT NOT NULL,"
-            + " paisa INTEGER NOT NULL CHECK (paisa > 0), note TEXT NOT NULL, day TEXT NOT NULL)");
+            + " paisa INTEGER NOT NULL CHECK (paisa > 0), note TEXT NOT NULL, day TEXT NOT NULL,"
+            + " wallet TEXT NOT NULL DEFAULT 'Cash')");
         db.execSQL("CREATE INDEX entry_day ON entries(day DESC, id DESC)");
         db.execSQL("CREATE TABLE feedback (phrase TEXT PRIMARY KEY, kind TEXT NOT NULL,"
             + " category TEXT NOT NULL, updated INTEGER NOT NULL)");
@@ -35,11 +36,8 @@ final class LedgerStore extends SQLiteOpenHelper {
     }
 
     @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-        if (oldVersion == 1 && newVersion == 2) {
-            createCorrections(db);
-            return;
-        }
-        throw new IllegalStateException("Missing database migration");
+        if (oldVersion < 2) createCorrections(db);
+        if (oldVersion < 3) db.execSQL("ALTER TABLE entries ADD COLUMN wallet TEXT NOT NULL DEFAULT 'Cash'");
     }
 
     List<Entry> entries(String from, String until, int limit) {
@@ -51,7 +49,7 @@ final class LedgerStore extends SQLiteOpenHelper {
             while (cursor.moveToNext()) {
                 entries.add(new Entry(cursor.getLong(0), TransactionParser.Kind.valueOf(cursor.getString(1)),
                     TransactionParser.Category.valueOf(cursor.getString(2)), cursor.getLong(3), cursor.getString(4),
-                    cursor.getString(5)));
+                    cursor.getString(5), cursor.getString(6)));
             }
         }
         return entries;
@@ -67,6 +65,7 @@ final class LedgerStore extends SQLiteOpenHelper {
             row.put("paisa", entry.paisa);
             row.put("note", entry.note);
             row.put("day", entry.day);
+            row.put("wallet", entry.wallet);
             if (entry.id == 0) db.insertOrThrow("entries", null, row);
             else if (db.update("entries", row, "id = ?", idArgs(entry.id)) != 1) {
                 throw new IllegalStateException("Entry is no longer available");

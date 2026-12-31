@@ -56,6 +56,9 @@ jobs:
       - name: Fetch speech models
         run: ./tools/fetch-model.sh
 
+      - name: Fetch Smart model and inference runtime
+        run: bash tools/fetch-smart-model.sh
+
       - name: Check signing secrets
         env:
           KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
@@ -84,14 +87,31 @@ jobs:
           KHATASNAP_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
           KHATASNAP_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           KHATASNAP_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
-        run: ./gradlew :app:assembleRelease :app:bundleRelease :app:testReleaseUnitTest :app:lintRelease
+        run: |
+          ./gradlew :app:assembleRelease :app:bundleRelease \
+            :app:testManualReleaseUnitTest :app:testVoiceReleaseUnitTest :app:testSmartReleaseUnitTest \
+            :app:lintManualRelease :app:lintVoiceRelease :app:lintSmartRelease --max-workers=2
+
+      - name: Evaluate bundled LLM before publishing
+        run: |
+          cmake -S app/src/main/cpp -B build/smart-host -DCMAKE_BUILD_TYPE=Release \
+            -DKHATASNAP_VOICE=OFF -DKHATASNAP_SMART=ON
+          cmake --build build/smart-host --target paisa_smart --parallel 2
+          KHATASNAP_SMART_TEST_RUNNER="$PWD/build/smart-host/paisa_smart" \
+          KHATASNAP_SMART_TEST_MODEL="$PWD/app/src/smart/assets/lfm3.gguf" \
+            ./gradlew :app:testSmartReleaseUnitTest --rerun-tasks --max-workers=2
 
       - name: Collect release artifacts
         run: |
           set -euo pipefail
           mkdir -p release
-          cp app/build/outputs/apk/release/app-release.apk "release/KhataSnap-${GITHUB_REF_NAME}.apk"
-          cp app/build/outputs/bundle/release/app-release.aab "release/KhataSnap-${GITHUB_REF_NAME}.aab"
+          for edition in manual voice smart; do
+            cp "app/build/outputs/apk/$edition/release/app-$edition-release.apk" \
+              "release/KhataSnap-${GITHUB_REF_NAME}-$edition.apk"
+            cp "app/build/outputs/bundle/${edition}Release/app-$edition-release.aab" \
+              "release/KhataSnap-${GITHUB_REF_NAME}-$edition.aab"
+          done
+          python3 tools/write-update-manifest.py "$GITHUB_REF_NAME" release app/build/outputs/apk
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
@@ -100,3 +120,4 @@ jobs:
           files: |
             release/KhataSnap-*.apk
             release/KhataSnap-*.aab
+            release/updates.json

@@ -11,3 +11,10 @@ app/src/main/assets/.download.*/
 *.jks
 *.keystore
 keystore.properties
+app/src/speech/assets/*.tzf
+app/src/speech/assets/*.onnx
+app/src/speech/assets/.download.*/
+app/src/smart/assets/*.gguf*
+third_party/llama.cpp/
+__pycache__/
+*.py[cod]

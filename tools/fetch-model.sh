@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-assets=app/src/main/assets
+assets=app/src/speech/assets
 mkdir -p "$assets"
 work="$(mktemp -d "$assets/.download.XXXXXX")"
 trap 'rm -rf "$work"' EXIT

@@ -9,8 +9,10 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.DatePickerDialog;
 import android.app.Dialog;
+import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
@@ -21,6 +23,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.text.InputFilter;
 import android.text.InputType;
 import android.text.TextUtils;
@@ -37,6 +40,7 @@ import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.animation.PathInterpolator;
 import android.widget.ArrayAdapter;
 import android.widget.CheckBox;
+import android.widget.CompoundButton;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.RadioButton;
@@ -75,18 +79,24 @@ public final class MainActivity extends Activity {
     private static final String HIDDEN_FIGURE = "××××";
     private static final int MIC_REQUEST = 10;
     private static final int IMAGE_REQUEST = 11;
+    private static final int UPDATE_SOURCE_REQUEST = 12;
+    private static final int UPDATE_ALERTS_REQUEST = 13;
     private static final ZoneId NEPAL = ZoneId.of("Asia/Kathmandu");
     private static final DateTimeFormatter MONTH = DateTimeFormatter.ofPattern("MMMM yyyy", Locale.ENGLISH);
     private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("dd MMM yyyy", Locale.ENGLISH);
 
     private enum Tab { HOME, ACTIVITY, INSIGHTS, QR }
     private enum Speech { IDLE, RECORDING, PROCESSING }
+    private enum EntryMode { VOICE, SMART }
 
     private LedgerStore store;
     private VoiceEngine voice;
+    private SmartEngine smartEngine;
+    private ExecutorService smartWork;
     private final ExecutorService images = Executors.newSingleThreadExecutor();
     private Tab tab = Tab.HOME;
     private Speech speech = Speech.IDLE;
+    private EntryMode entryMode = EntryMode.VOICE;
     private YearMonth month = YearMonth.now(NEPAL);
     private LinearLayout content;
     private LinearLayout appHeader;
@@ -97,6 +107,8 @@ public final class MainActivity extends Activity {
     private FrameLayout pageHost;
     private ValueAnimator pageMotion;
     private Dialog qrDialog;
+    private Dialog settingsDialog;
+    private Dialog smartDialog;
     private final int[] tabOffsets = new int[Tab.values().length];
     private GlassTabs glassTabs;
     private Appearance appearance;
@@ -124,26 +136,43 @@ public final class MainActivity extends Activity {
         strongFont = android.os.Build.VERSION.SDK_INT >= 28
             ? Typeface.create(regularFont, 600, false) : Typeface.create(regularFont, Typeface.BOLD);
         store = new LedgerStore(this);
-        voice = new VoiceEngine(this);
+        if (BuildConfig.HAS_VOICE) voice = new VoiceEngine(this);
+        if (BuildConfig.HAS_SMART_PARSER) {
+            smartEngine = new SmartEngine(this);
+            smartWork = Executors.newSingleThreadExecutor();
+        }
         if (state != null) {
             tab = Tab.valueOf(state.getString("tab", Tab.HOME.name()));
             month = YearMonth.parse(state.getString("month", month.toString()));
             activityFilter = state.getString("filter", "All");
             activityLimit = state.getInt("limit", 50);
+            entryMode = EntryMode.valueOf(state.getString("entryMode", EntryMode.VOICE.name()));
             int[] offsets = state.getIntArray("tabOffsets");
             selectedQrId = state.getLong("selectedQrId", 0);
             if (offsets != null) System.arraycopy(offsets, 0, tabOffsets, 0,
                 Math.min(offsets.length, tabOffsets.length));
         }
         render();
-        voice.warmUp();
-        if (state == null) handleShare(getIntent());
+        if (voice != null) voice.warmUp();
+        if (state == null) {
+            handleShare(getIntent());
+            if (!BuildConfig.DEBUG && AppUpdates.OPEN_UPDATES.equals(getIntent().getAction())) {
+                updateSettings();
+            } else if (!BuildConfig.DEBUG && Intent.ACTION_MAIN.equals(getIntent().getAction())
+                && AppUpdates.shouldPrompt(this)) {
+                new AlertDialog.Builder(this).setTitle("KhataSnap update ready")
+                    .setMessage("Open App updates to finish installing the downloaded update.")
+                    .setPositiveButton("App updates", (dialog, button) -> updateSettings())
+                    .setNegativeButton("Later", null).show();
+            }
+        }
     }
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
         handleShare(intent);
+        if (!BuildConfig.DEBUG && AppUpdates.OPEN_UPDATES.equals(intent.getAction())) updateSettings();
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
@@ -152,6 +181,7 @@ public final class MainActivity extends Activity {
         state.putString("month", month.toString());
         state.putString("filter", activityFilter);
         state.putInt("limit", activityLimit);
+        state.putString("entryMode", entryMode.name());
         if (tabScroll != null) tabOffsets[tab.ordinal()] = tabScroll.getScrollY();
         state.putIntArray("tabOffsets", tabOffsets);
         state.putLong("selectedQrId", selectedQrId);
@@ -160,6 +190,7 @@ public final class MainActivity extends Activity {
     @Override protected void onStart() {
         super.onStart();
         foreground = true;
+        AppUpdates.onLaunch(this);
     }
 
     @Override protected void onStop() {
@@ -171,7 +202,13 @@ public final class MainActivity extends Activity {
     @Override protected void onDestroy() {
         if (pageMotion != null) pageMotion.cancel();
         if (qrDialog != null) qrDialog.dismiss();
-        voice.close();
+        if (settingsDialog != null) settingsDialog.dismiss();
+        if (smartDialog != null) smartDialog.dismiss();
+        if (voice != null) voice.close();
+        if (smartWork != null) {
+            smartWork.execute(smartEngine::close);
+            smartWork.shutdown();
+        }
         images.shutdown();
         if (pendingQr != null) pendingQr.delete();
         store.close();
@@ -199,8 +236,10 @@ public final class MainActivity extends Activity {
         appHeader = header;
         header.setVisibility(tab == Tab.HOME ? View.VISIBLE : View.GONE);
         header.setPadding(dp(24), dp(16), dp(16), 0);
-        LinearLayout logo = iconBox("logo", colors.ink(), colors.page(), 36);
-        header.addView(logo);
+        ImageView logo = new ImageView(this);
+        logo.setImageResource(R.drawable.ic_paisa);
+        logo.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        header.addView(logo, new LinearLayout.LayoutParams(dp(36), dp(36)));
         TextView title = text(getString(R.string.app_name), 18, colors.ink(), true);
         LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(0, -2, 1);
         titleParams.leftMargin = dp(10);
@@ -298,8 +337,49 @@ public final class MainActivity extends Activity {
         long expense = total(records, Kind.EXPENSE);
         place(content, balanceCard(current, income, expense), 0);
 
+        if (BuildConfig.HAS_VOICE) voiceActions();
+        else {
+            place(content, action("Manual Entry", "plus", colors.ink(), colors.page(),
+                () -> entryEditor(null, null)), 24);
+            add(content, "Tap + to enter an amount, title, date, and payment source yourself.", 13, colors.muted(), false, 8);
+        }
+        if (BuildConfig.HAS_SMART_PARSER) {
+            place(content, action("Describe an entry", "edit", colors.surface(), colors.ink(),
+                this::smartTextEntry), 12);
+        }
+        List<LedgerStore.Entry> recent = store.entries(null, null, 4);
+        heading(content, "Recent activity", recent.isEmpty() ? null : "See all",
+            () -> selectTab(Tab.ACTIVITY), 40);
+        if (recent.isEmpty()) {
+            empty(content, "activity", "No entries yet", BuildConfig.HAS_VOICE
+                ? "Record or enter your first transaction." : "Enter your first transaction.");
+        } else {
+            for (LedgerStore.Entry entry : recent) {
+                place(content, entryCard(entry), 0);
+                rule(content, 0);
+            }
+        }
+    }
+
+    private void voiceActions() {
+        if (BuildConfig.HAS_SMART_PARSER) {
+            LinearLayout modes = row();
+            for (EntryMode mode : EntryMode.values()) {
+                View choice = action(mode == EntryMode.VOICE ? "Voice Entry" : "Smart Voice", null,
+                    entryMode == mode ? colors.ink() : colors.surface(),
+                    entryMode == mode ? colors.page() : colors.ink(), () -> {
+                        entryMode = mode;
+                        voiceStatus = "";
+                        render();
+                    });
+                choice.setSelected(entryMode == mode);
+                choice.setEnabled(speech == Speech.IDLE);
+                modes.addView(choice, new LinearLayout.LayoutParams(0, -2, 1));
+            }
+            place(content, modes, 20);
+        }
         String label = switch (speech) {
-            case IDLE -> "Speak to add entry";
+            case IDLE -> entryMode == EntryMode.SMART ? "Record Smart Voice" : "Record Voice Entry";
             case RECORDING -> "Stop recording";
             case PROCESSING -> "Transcribing…";
         };
@@ -323,21 +403,16 @@ public final class MainActivity extends Activity {
         manual.setEnabled(speech == Speech.IDLE);
         if (speech != Speech.IDLE) manual.setAlpha(.55f);
         place(content, quickAdd, 24);
+        add(content, entryMode == EntryMode.SMART
+            ? "Describe completed payments in English: ‘Yesterday I paid 3 bus fares at NPR 75 each via eSewa.’ Smart Voice calculates totals and suggests titles, dates, and payment sources. Review before saving."
+            : "Say one completed transaction in English: ‘I spent 250 rupees on lunch yesterday using cash.’ Voice Entry uses the basic parser, not the LLM. Review before saving; use Smart Voice for calculations.",
+            13, colors.muted(), false, 8);
+        add(content, "Tap + for Manual Entry. Unrelated speech is not added. Missing dates use today; missing payment sources use your last selection (initially Cash).",
+            13, colors.muted(), false, 8);
         if (speech == Speech.RECORDING || !voiceStatus.isEmpty()) {
             String status = speech == Speech.RECORDING ? "Listening. Tap Stop recording when you’re done." : voiceStatus;
             TextView voiceMessage = add(content, status, 13, colors.muted(), false, 8);
             voiceMessage.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        }
-        List<LedgerStore.Entry> recent = store.entries(null, null, 4);
-        heading(content, "Recent activity", recent.isEmpty() ? null : "See all",
-            () -> selectTab(Tab.ACTIVITY), 40);
-        if (recent.isEmpty()) {
-            empty(content, "activity", "No entries yet", "Record or enter your first transaction.");
-        } else {
-            for (LedgerStore.Entry entry : recent) {
-                place(content, entryCard(entry), 0);
-                rule(content, 0);
-            }
         }
     }
 
@@ -469,7 +544,7 @@ public final class MainActivity extends Activity {
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
         String date = LocalDate.parse(entry.day()).format(DAY);
         String detail = tab == Tab.ACTIVITY ? (income ? "Income" : "Expense") : date;
-        add(words, hasNote ? entry.category().label + " · " + detail : detail, 14, colors.muted(), false, 4);
+        add(words, (hasNote ? entry.category().label + " · " + detail : detail) + " · " + entry.wallet(), 14, colors.muted(), false, 4);
         card.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
         String amount = figuresVisible ? (income ? "+" : "−") + currency(entry.paisa()).substring(4) : HIDDEN_FIGURE;
         TextView value = text(amount, 18,
@@ -680,7 +755,14 @@ public final class MainActivity extends Activity {
                 speech = Speech.IDLE;
                 if (foreground) {
                     render();
-                    entryEditor(null, TransactionParser.correctTranscript(transcript, store.corrections()));
+                    String corrected = TransactionParser.correctTranscript(transcript, store.corrections());
+                    if (entryMode == EntryMode.SMART && BuildConfig.HAS_SMART_PARSER) parseSmartEntry(corrected, true);
+                    else {
+                        SmartParser.Suggestion suggestion = VoiceEntryParser.parse(corrected, store.preferences(),
+                            LocalDate.now(NEPAL), defaultWallet());
+                        if (suggestion == null) noVoiceEntry();
+                        else entryEditor(null, corrected, suggestion, corrected, null);
+                    }
                 } else {
                     voiceStatus = "Recording ended while the app was in the background.";
                     if (tab == Tab.HOME) render();
@@ -704,10 +786,95 @@ public final class MainActivity extends Activity {
     }
 
     private void entryEditor(LedgerStore.Entry existing, String transcript) {
+        entryEditor(existing, transcript, null, null, null);
+    }
+
+    private String defaultWallet() {
+        return getSharedPreferences("entry_defaults", MODE_PRIVATE).getString("wallet", "Cash");
+    }
+
+    private void noVoiceEntry() {
+        new AlertDialog.Builder(this).setTitle("No transaction found")
+            .setMessage("Nothing was added. Say a completed expense or income with a clear amount, for example: ‘I paid 250 rupees for lunch using cash.’ For quantities or multiple payments, use Smart Voice.")
+            .setPositiveButton("Close", null).show();
+    }
+
+    private void smartTextEntry() {
+        LinearLayout body = column();
+        body.setPadding(dp(21), dp(8), dp(21), 0);
+        add(body, "Optional typed input for Smart Voice. Describe completed NPR transactions; review suggestions before saving.",
+            13, colors.muted(), false, 0);
+        EditText entry = field("e.g. Yesterday I paid 3 bus fares at NPR 75 each via eSewa", "",
+            InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE, 500);
+        entry.setMinLines(3);
+        body.addView(entry);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Describe an entry")
+            .setView(body).setNegativeButton("Cancel", null).setPositiveButton("Review", null).create();
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            String description = entry.getText().toString().trim();
+            if (description.isEmpty()) {
+                entry.setError("Enter a transaction description.");
+                return;
+            }
+            dialog.dismiss();
+            parseSmartEntry(description, false);
+        });
+    }
+
+    private void parseSmartEntry(String description, boolean fromVoice) {
+        AlertDialog progress = new AlertDialog.Builder(this).setTitle("Reading entry on this device")
+            .setMessage("Smart Voice reasons through the transaction and its title on this device. This can take longer than Voice Entry, especially while the model first loads.")
+            .setNegativeButton("Cancel", null).show();
+        smartDialog = progress;
+        LocalDate today = LocalDate.now(NEPAL);
+        smartWork.execute(() -> {
+            List<SmartParser.Suggestion> suggestions;
+            boolean failed = false;
+            try {
+                suggestions = smartEngine.parse(description, today);
+            } catch (Exception | LinkageError error) {
+                suggestions = List.of();
+                failed = true;
+            }
+            List<SmartParser.Suggestion> result = suggestions;
+            boolean unavailable = failed;
+            runOnUiThread(() -> {
+                if (!progress.isShowing() || isDestroyed()) return;
+                progress.dismiss();
+                if (!foreground) return;
+                if (unavailable) {
+                    new AlertDialog.Builder(this).setTitle("Smart Voice could not read this entry")
+                        .setMessage("Nothing was added. The on-device model could not produce a valid result. Try a shorter description, Voice Entry, or manual entry.")
+                        .setPositiveButton("Close", null).show();
+                    return;
+                }
+                if (result.isEmpty()) {
+                    new AlertDialog.Builder(this).setTitle("No entry to review")
+                        .setMessage("Try describing a completed transaction with an amount in NPR.")
+                        .setNegativeButton("Close", null)
+                        .setPositiveButton("Enter manually", (dialog, button) ->
+                            entryEditor(null, fromVoice ? description : null, null, description, null)).show();
+                } else reviewSmartEntries(description, result, 0, fromVoice);
+            });
+        });
+    }
+
+    private void reviewSmartEntries(String description, List<SmartParser.Suggestion> entries, int index,
+                                    boolean fromVoice) {
+        if (index == entries.size()) return;
+        entryEditor(null, fromVoice && index == 0 ? description : null, entries.get(index), description,
+            () -> reviewSmartEntries(description, entries, index + 1, fromVoice));
+    }
+
+    private void entryEditor(LedgerStore.Entry existing, String transcript, SmartParser.Suggestion smart,
+                             String description, Runnable onSaved) {
         boolean fromVoice = transcript != null;
+        boolean learnCategories = fromVoice && entryMode == EntryMode.VOICE;
         boolean editing = existing != null;
-        List<TransactionParser.Preference> preferences = fromVoice ? store.preferences() : List.of();
-        TransactionParser.Draft parsed = fromVoice ? TransactionParser.parse(transcript, preferences)
+        List<TransactionParser.Preference> preferences = learnCategories ? store.preferences() : List.of();
+        TransactionParser.Draft parsed = smart != null ? smart.draft()
+            : learnCategories ? TransactionParser.parse(transcript, preferences)
             : editing ? new TransactionParser.Draft(existing.paisa(), existing.kind(), existing.category())
             : new TransactionParser.Draft(null, Kind.EXPENSE, Category.OTHER);
 
@@ -738,7 +905,7 @@ public final class MainActivity extends Activity {
         });
 
         add(form, "Date", 13, colors.ink(), true, 11);
-        LocalDate[] day = {editing ? LocalDate.parse(existing.day()) : LocalDate.now(NEPAL)};
+        LocalDate[] day = {editing ? LocalDate.parse(existing.day()) : smart != null ? smart.date() : LocalDate.now(NEPAL)};
         TextView date = text(day[0].format(DAY), 16, colors.accent(), true);
         date.setGravity(Gravity.CENTER_VERTICAL);
         date.setMinHeight(dp(45));
@@ -749,28 +916,48 @@ public final class MainActivity extends Activity {
             }, day[0].getYear(), day[0].getMonthValue() - 1, day[0].getDayOfMonth()).show());
         form.addView(date);
 
-        add(form, fromVoice ? "Transcript / note" : "Note", 13, colors.ink(), true, 8);
-        String oldNote = editing ? existing.note() : fromVoice ? transcript : "";
-        EditText note = field("Optional", oldNote, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE, 500);
+        add(form, "Payment source / wallet", 13, colors.ink(), true, 8);
+        String suggestedWallet = smart != null && !smart.wallet().isBlank() ? smart.wallet() : defaultWallet();
+        EditText wallet = field("e.g. Cash, eSewa, Khalti, or your bank", editing ? existing.wallet() : suggestedWallet,
+            InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS, 60);
+        form.addView(wallet);
+        add(form, "Entry title", 13, colors.ink(), true, 8);
+        String oldNote = editing ? existing.note() : smart != null ? smart.title() : "";
+        EditText note = field("e.g. Lunch, Bus fare, or December salary", oldNote, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE, 500);
         note.setMaxLines(3);
         form.addView(note);
         CheckBox learn = new CheckBox(this);
         CheckBox learnWord = new CheckBox(this);
         learnWord.setText(R.string.remember_word);
-        if (fromVoice) {
+        EditText transcriptField = field("Correct any misheard words here", transcript == null ? "" : transcript,
+            InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE, 500);
+        if (description != null || fromVoice) {
+            add(form, fromVoice ? "Transcript (not the entry title)" : "Original description", 13, colors.ink(), true, 8);
+            if (!fromVoice) transcriptField.setText(description);
+            form.addView(transcriptField);
+        }
+        if (learnCategories) {
             place(form, action("Recheck edited transcript", null, colors.tint(), colors.accent(), () -> {
-                String revised = note.getText().toString();
-                TransactionParser.Draft updated = TransactionParser.parse(revised, preferences);
+                String revised = transcriptField.getText().toString();
+                SmartParser.Suggestion checked = VoiceEntryParser.parse(revised, preferences, LocalDate.now(NEPAL), wallet.getText().toString());
+                if (checked == null) { noVoiceEntry(); return; }
+                TransactionParser.Draft updated = checked.draft();
                 amount.setText(updated.paisa() == null ? "" : decimal(updated.paisa()));
                 selectKind(kinds, expenseChoice, incomeChoice, updated.kind());
                 setCategories(category, available, updated.kind(), updated.category());
+                note.setText(checked.title());
+                wallet.setText(checked.wallet());
+                day[0] = checked.date();
+                date.setText(day[0].format(DAY));
             }), 5);
             learn.setText(R.string.remember_suggestions);
             learn.setChecked(true);
             place(form, learn, 5);
+        }
+        if (fromVoice) {
             learnWord.setVisibility(View.GONE);
             place(form, learnWord, 0);
-            note.addTextChangedListener(new android.text.TextWatcher() {
+            transcriptField.addTextChangedListener(new android.text.TextWatcher() {
                 @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
                 @Override public void onTextChanged(CharSequence text, int start, int before, int count) {
                     learnWord.setChecked(false);
@@ -784,7 +971,8 @@ public final class MainActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         scroll.addView(form);
         AlertDialog.Builder builder = new AlertDialog.Builder(this)
-            .setTitle(editing ? "Edit entry" : fromVoice ? "Review voice entry" : "Add entry")
+            .setTitle(editing ? "Edit entry" : smart != null ? "Review suggested entry"
+                : fromVoice ? "Review voice entry" : "Add entry")
             .setView(scroll)
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Save", null);
@@ -810,18 +998,22 @@ public final class MainActivity extends Activity {
             }
             Category selectedCategory = available.get(category.getSelectedItemPosition());
             String key = "";
-            if (fromVoice && learn.isChecked()
+            if (learnCategories && learn.isChecked()
                 && (parsed.kind() != selectedKind || parsed.category() != selectedCategory)) {
                 key = TransactionParser.learningKey(transcript);
             }
             TransactionParser.WordCorrection correction = fromVoice && learnWord.isChecked()
-                ? TransactionParser.wordCorrection(transcript, note.getText().toString()) : null;
+                ? TransactionParser.wordCorrection(transcript, transcriptField.getText().toString()) : null;
+            String paymentSource = wallet.getText().toString().trim();
+            if (paymentSource.isEmpty()) { wallet.setError("Enter a wallet, app, bank, or Cash."); return; }
             try {
                 store.save(new LedgerStore.Entry(editing ? existing.id() : 0, selectedKind, selectedCategory,
-                    value, note.getText().toString().trim(), day[0].toString()), key, correction);
+                    value, note.getText().toString().trim(), day[0].toString(), paymentSource), key, correction);
+                getSharedPreferences("entry_defaults", MODE_PRIVATE).edit().putString("wallet", paymentSource).apply();
                 dialog.dismiss();
                 render();
                 toast(key.isEmpty() && correction == null ? "Entry saved" : "Entry saved and feedback remembered");
+                if (onSaved != null) onSaved.run();
             } catch (RuntimeException error) {
                 toast("Could not save the entry. Try again.");
             }
@@ -862,21 +1054,126 @@ public final class MainActivity extends Activity {
     }
 
     private void settings() {
-        LinearLayout body = column();
-        body.setPadding(dp(20), dp(8), dp(20), dp(20));
-        AlertDialog settings = new AlertDialog.Builder(this).setTitle("Settings")
-            .setView(body).setPositiveButton("Done", null).create();
+        Dialog dialog = new Dialog(this);
+        LinearLayout body = settingsPanel(dialog, "Settings");
         String theme = appearance.label;
         if (appearance == Appearance.SYSTEM) theme += " · currently " + (colors.isDark() ? "Dark" : "Light");
         place(body, settingsItem("Theme", theme, "theme", () -> {
-            settings.dismiss();
+            dialog.dismiss();
             themeSettings();
-        }), 0);
-        place(body, settingsItem("Voice feedback", "Review or clear learned corrections", "mic", () -> {
-            settings.dismiss();
-            voiceFeedback();
-        }), 12);
-        settings.show();
+        }), 16);
+        if (BuildConfig.HAS_VOICE) {
+            place(body, settingsItem("Voice feedback", "Review or clear learned corrections", "mic", () -> {
+                dialog.dismiss();
+                voiceFeedback();
+            }), 8);
+        }
+        if (!BuildConfig.DEBUG) {
+            place(body, settingsItem("App updates", "Installed version " + BuildConfig.VERSION_NAME, "down", () -> {
+                dialog.dismiss();
+                updateSettings();
+            }), 8);
+        }
+        place(body, action("Done", null, colors.ink(), colors.page(), dialog::dismiss), 16);
+        showSettingsPanel(dialog, null);
+    }
+
+    private void updateSettings() {
+        Dialog dialog = new Dialog(this);
+        LinearLayout body = settingsPanel(dialog, "App updates");
+        TextView status = add(body, "", 15, colors.muted(), false, 12);
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        CheckBox automatic = new CheckBox(this);
+        automatic.setText(R.string.automatic_updates);
+        styleSettingsChoice(automatic);
+        automatic.setChecked(AppUpdates.autoEnabled(this));
+        automatic.setOnCheckedChangeListener((view, checked) -> AppUpdates.setAutomatic(this, checked));
+        place(body, automatic, 16);
+        if (android.os.Build.VERSION.SDK_INT >= 33
+            && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            View alerts = action(getString(R.string.enable_update_alerts), null, colors.surface(), colors.ink(),
+                () -> requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, UPDATE_ALERTS_REQUEST));
+            place(body, alerts, 8);
+        }
+
+        place(body, action("Check now", null, colors.surface(), colors.ink(), () -> {
+            AppUpdates.check(this, true);
+            toast("Update check queued.");
+        }), 8);
+        View install = action("Install update", "down", colors.accent(), colors.onAccent(), () -> {
+            if (getPackageManager().canRequestPackageInstalls()) {
+                AppUpdates.requestInstall(this);
+            } else {
+                try {
+                    startActivityForResult(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.fromParts("package", getPackageName(), null)), UPDATE_SOURCE_REQUEST);
+                } catch (ActivityNotFoundException e) {
+                    toast("Allow app installs for KhataSnap in Android settings.");
+                }
+            }
+        });
+        place(body, install, 8);
+        place(body, action("Done", null, colors.ink(), colors.page(), dialog::dismiss), 16);
+
+        Runnable refresh = () -> {
+            status.setText(AppUpdates.status(this));
+            install.setVisibility(AppUpdates.readyToInstall(this) ? View.VISIBLE : View.GONE);
+        };
+        SharedPreferences prefs = AppUpdates.prefs(this);
+        SharedPreferences.OnSharedPreferenceChangeListener listener = (preferences, key) -> refresh.run();
+        prefs.registerOnSharedPreferenceChangeListener(listener);
+        refresh.run();
+        showSettingsPanel(dialog, () -> prefs.unregisterOnSharedPreferenceChangeListener(listener));
+    }
+
+    private LinearLayout settingsPanel(Dialog dialog, String title) {
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        dialog.setTitle(title);
+        LinearLayout body = column();
+        body.setPadding(dp(20), dp(20), dp(20), dp(20));
+        TextView heading = add(body, title, 26, colors.ink(), true, 0);
+        ViewCompat.setAccessibilityHeading(heading, true);
+
+        ScrollView scroll = new ScrollView(this);
+        GradientDrawable background = shape(colors.page(), 24);
+        background.setStroke(dp(1), colors.border());
+        scroll.setBackground(background);
+        scroll.setClipToOutline(true);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.addView(body);
+        dialog.setContentView(scroll);
+        return body;
+    }
+
+    private void showSettingsPanel(Dialog dialog, Runnable onDismiss) {
+        if (settingsDialog != null) settingsDialog.dismiss();
+        settingsDialog = dialog;
+        dialog.setOnDismissListener(ignored -> {
+            if (settingsDialog == dialog) settingsDialog = null;
+            if (onDismiss != null) onDismiss.run();
+        });
+        dialog.setCanceledOnTouchOutside(true);
+        dialog.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        dialog.show();
+        int width = dp(Math.min(420, getResources().getConfiguration().screenWidthDp - 32));
+        int maxHeight = dp(Math.max(120, getResources().getConfiguration().screenHeightDp - 80));
+        View content = dialog.findViewById(android.R.id.content);
+        content.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(maxHeight, View.MeasureSpec.AT_MOST));
+        dialog.getWindow().setLayout(width, Math.min(content.getMeasuredHeight(), maxHeight));
+    }
+
+    private void styleSettingsChoice(CompoundButton choice) {
+        choice.setTypeface(strongFont);
+        choice.setTextSize(16);
+        choice.setTextColor(colors.ink());
+        choice.setMinimumHeight(dp(52));
+        choice.setPadding(dp(12), dp(8), dp(12), dp(8));
+        choice.setCompoundDrawablePadding(dp(8));
+        choice.setBackground(tappable(colors.surface(), 16));
+        choice.setButtonTintList(new ColorStateList(
+            new int[][] { { android.R.attr.state_checked }, {} },
+            new int[] { colors.accent(), colors.muted() }));
     }
 
     private LinearLayout settingsItem(String title, String summary, String icon, Runnable click) {
@@ -898,38 +1195,82 @@ public final class MainActivity extends Activity {
     }
 
     private void themeSettings() {
-        Appearance[] options = Appearance.values();
-        String[] labels = java.util.Arrays.stream(options).map(option -> option.label).toArray(String[]::new);
-        new AlertDialog.Builder(this).setTitle("Theme")
-            .setSingleChoiceItems(labels, appearance.ordinal(), (dialog, index) -> {
-                Appearance selected = options[index];
-                dialog.dismiss();
-                if (selected != appearance) {
-                    getSharedPreferences(APPEARANCE_PREFS, MODE_PRIVATE)
-                        .edit().putString(THEME_KEY, selected.name()).apply();
-                    recreate();
+        Dialog dialog = new Dialog(this);
+        LinearLayout body = settingsPanel(dialog, "Theme");
+        add(body, "Choose how KhataSnap looks on this device.", 15, colors.muted(), false, 12);
+        for (Appearance option : Appearance.values()) {
+            boolean selected = option == appearance;
+            LinearLayout choice = row();
+            choice.setPadding(dp(16), dp(14), dp(16), dp(14));
+            choice.setMinimumHeight(dp(64));
+            choice.setBackground(tappable(selected ? colors.tint() : colors.surface(), 16));
+            LinearLayout words = column();
+            add(words, option.label, 17, colors.ink(), true, 0);
+            String summary = switch (option) {
+                case LIGHT -> "Warm, light surfaces";
+                case DARK -> "True black, easy on the eyes";
+                case SYSTEM -> "Follow your device appearance";
+            };
+            add(words, summary, 13, colors.muted(), false, 4);
+            choice.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
+            choice.addView(new Mark(this, selected ? "check" : "theme",
+                selected ? colors.accent() : colors.muted()), new LinearLayout.LayoutParams(dp(24), dp(24)));
+            choice.setSelected(selected);
+            choice.setFocusable(true);
+            choice.setContentDescription(option.label + ", " + summary + (selected ? ", selected" : ""));
+            choice.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+                @Override public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfo info) {
+                    super.onInitializeAccessibilityNodeInfo(host, info);
+                    info.setClassName(RadioButton.class.getName());
+                    info.setCheckable(true);
+                    info.setChecked(selected);
                 }
-            })
-            .setPositiveButton("Done", null)
-            .show();
+            });
+            choice.setOnClickListener(view -> {
+                dialog.dismiss();
+                if (option == appearance) return;
+                getSharedPreferences(APPEARANCE_PREFS, MODE_PRIVATE)
+                    .edit().putString(THEME_KEY, option.name()).apply();
+                recreate();
+            });
+            place(body, choice, 8);
+        }
+        place(body, action("Done", null, colors.ink(), colors.page(), dialog::dismiss), 16);
+        showSettingsPanel(dialog, null);
     }
 
     private void voiceFeedback() {
-        int learned = store.preferences().size();
+        Dialog dialog = new Dialog(this);
+        LinearLayout body = settingsPanel(dialog, "Voice feedback");
         int words = store.corrections().size();
-        new AlertDialog.Builder(this).setTitle("Voice feedback")
-            .setMessage(learned + (learned == 1 ? " phrase learned" : " phrases learned")
-                + " · " + words + (words == 1 ? " word corrected" : " words corrected")
-                + "\n\nReview feedback improves type, category, and spelling suggestions on this device. "
-                + "You can optionally teach a single corrected word during voice review. "
-                + "Voice recordings are processed on this device and discarded.")
-            .setPositiveButton("Done", null)
-            .setNeutralButton("Clear feedback", (dialog, button) -> confirm("Clear learned suggestions?",
-                "Clear", () -> {
-                    store.clearPreferences();
-                    toast("Voice feedback cleared");
-                }))
-            .show();
+        int learned = store.preferences().size();
+        String summary = learned + (learned == 1 ? " phrase learned" : " phrases learned") + " · "
+            + words + (words == 1 ? " word corrected" : " words corrected");
+        add(body, summary, 16, colors.ink(), true, 16);
+        add(body, BuildConfig.HAS_SMART_PARSER
+            ? "Voice Entry feedback improves type, category, and spelling suggestions. Smart Voice uses the spelling corrections."
+            : "Voice feedback improves type, category, and spelling suggestions on this device.",
+            15, colors.muted(), false, 8);
+        add(body, "You can teach a corrected word during voice review. "
+            + "Voice recordings are processed on this device and discarded.", 15, colors.muted(), false, 8);
+        place(body, action("Clear feedback", null, colors.expenseTint(), colors.expense(), () -> {
+            dialog.dismiss();
+            clearVoiceFeedback();
+        }), 16);
+        place(body, action("Done", null, colors.ink(), colors.page(), dialog::dismiss), 8);
+        showSettingsPanel(dialog, null);
+    }
+
+    private void clearVoiceFeedback() {
+        Dialog dialog = new Dialog(this);
+        LinearLayout body = settingsPanel(dialog, "Clear learned suggestions?");
+        place(body, action("Clear", null, colors.expenseTint(), colors.expense(), () -> {
+            store.clearPreferences();
+            dialog.dismiss();
+            toast("Voice feedback cleared");
+        }), 16);
+        place(body, action("Cancel", null, colors.surface(), colors.ink(), dialog::dismiss), 8);
+        showSettingsPanel(dialog, null);
     }
 
     private void handleShare(Intent intent) {
@@ -958,6 +1299,9 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == UPDATE_SOURCE_REQUEST && getPackageManager().canRequestPackageInstalls()) {
+            AppUpdates.requestInstall(this);
+        }
         if (request == IMAGE_REQUEST && result == RESULT_OK && data != null && data.getData() != null) {
             importQr(data.getData());
         }

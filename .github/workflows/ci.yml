@@ -2,7 +2,6 @@ name: CI
 
 on:
   push:
-    branches: [main]
   pull_request:
 
 permissions:
@@ -48,23 +47,45 @@ jobs:
           toolchain: 1.93.1
           targets: aarch64-linux-android, x86_64-linux-android
 
-      - name: Cache speech models
+      - name: Cache entry models
         uses: actions/cache@v4
         with:
           path: |
-            app/src/main/assets/tinyasr-english.tzf
-            app/src/main/assets/tinyasr-vad.onnx
-          key: speech-models-${{ hashFiles('tools/fetch-model.sh') }}
+            app/src/speech/assets/tinyasr-english.tzf
+            app/src/speech/assets/tinyasr-vad.onnx
+            app/src/smart/assets/lfm3.gguf
+          key: entry-models-${{ hashFiles('tools/fetch-model.sh', 'tools/fetch-smart-model.sh') }}
 
       - name: Fetch speech models
         run: ./tools/fetch-model.sh
 
+      - name: Fetch Smart model and inference runtime
+        run: bash tools/fetch-smart-model.sh
+
       - name: Build, test and lint
-        run: ./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
+        run: |
+          ./gradlew :app:assembleManualDebug :app:assembleVoiceDebug :app:assembleSmartDebug \
+            :app:testManualDebugUnitTest :app:testVoiceDebugUnitTest :app:testSmartDebugUnitTest \
+            :app:lintManualDebug :app:lintVoiceDebug :app:lintSmartDebug --max-workers=2
+
+      - name: Build native model evaluation runner
+        run: |
+          cmake -S app/src/main/cpp -B build/smart-host -DCMAKE_BUILD_TYPE=Release \
+            -DKHATASNAP_VOICE=OFF -DKHATASNAP_SMART=ON
+          cmake --build build/smart-host --target paisa_smart --parallel 2
+
+      - name: Evaluate bundled LLM on regression and varied-payment cases
+        run: |
+          KHATASNAP_SMART_TEST_RUNNER="$PWD/build/smart-host/paisa_smart" \
+          KHATASNAP_SMART_TEST_MODEL="$PWD/app/src/smart/assets/lfm3.gguf" \
+            ./gradlew :app:testSmartDebugUnitTest --rerun-tasks --max-workers=2
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
           name: khatasnap-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: |
+            app/build/outputs/apk/manual/debug/app-manual-debug.apk
+            app/build/outputs/apk/voice/debug/app-voice-debug.apk
+            app/build/outputs/apk/smart/debug/app-smart-debug.apk
           retention-days: 14

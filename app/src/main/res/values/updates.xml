@@ -1,0 +1,4 @@
+<resources>
+    <string name="automatic_updates">Automatically download and install updates</string>
+    <string name="enable_update_alerts">Enable update alerts</string>
+</resources>
