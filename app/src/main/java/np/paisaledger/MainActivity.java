@@ -1586,27 +1586,84 @@ public final class MainActivity extends Activity {
 
     private void updateSettings() {
         Dialog dialog = new Dialog(this);
-        LinearLayout body = settingsPanel(dialog, "App updates");
-        TextView status = add(body, "", 15, colors.muted(), false, 12);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        dialog.setTitle("App updates");
+        LinearLayout card = panel(colors.page(), 24, 20);
+        GradientDrawable outline = shape(colors.page(), 24);
+        outline.setStroke(dp(1), colors.border());
+        card.setBackground(outline);
+        card.setClipToOutline(true);
+        TextView heading = add(card, "App updates", 22, colors.ink(), true, 0);
+        ViewCompat.setAccessibilityHeading(heading, true);
+        LinearLayout identity = row();
+        ImageView appIcon = new ImageView(this);
+        appIcon.setImageResource(R.drawable.ic_paisa);
+        appIcon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams appIconParams = new LinearLayout.LayoutParams(dp(48), dp(48));
+        appIconParams.rightMargin = dp(16);
+        identity.addView(appIcon, appIconParams);
+        LinearLayout appWords = column();
+        add(appWords, "KhataSnap", 18, colors.ink(), true, 0);
+        add(appWords, "Version " + BuildConfig.VERSION_NAME, 13, colors.muted(), false, 4);
+        identity.addView(appWords, new LinearLayout.LayoutParams(0, -2, 1));
+        place(card, identity, 20);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        LinearLayout body = column();
+        body.setPadding(0, dp(16), 0, dp(16));
+        scroll.addView(body);
+        card.addView(scroll, new LinearLayout.LayoutParams(-1, -2, 1));
+        dialog.setContentView(card);
+
+        TextView release = add(body, "", 17, colors.ink(), true, 0);
+        TextView status = add(body, "", 13, colors.muted(), false, 6);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        rule(body, 20);
+
+        LinearLayout preference = row();
+        preference.setPadding(0, dp(8), 0, dp(8));
+        preference.setBackground(tappable(colors.page(), 12));
+        LinearLayout words = column();
+        words.setPadding(0, 0, dp(8), 0);
+        TextView label = add(words, getString(R.string.automatic_updates_short), 15, colors.ink(), false, 0);
+        TextView summary = add(words, getString(R.string.automatic_updates_summary), 13, colors.muted(), false, 4);
+        preference.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
         CheckBox automatic = new CheckBox(this);
-        automatic.setText(R.string.automatic_updates);
-        styleSettingsChoice(automatic);
+        automatic.setButtonTintList(new ColorStateList(
+            new int[][] { { android.R.attr.state_checked }, {} },
+            new int[] { colors.accent(), colors.muted() }));
+        automatic.setGravity(Gravity.CENTER);
         automatic.setChecked(AppUpdates.autoEnabled(this));
         automatic.setOnCheckedChangeListener((view, checked) -> AppUpdates.setAutomatic(this, checked));
-        place(body, automatic, 16);
+        automatic.setContentDescription(getString(R.string.automatic_updates) + ", "
+            + getString(R.string.automatic_updates_summary));
+        preference.addView(automatic, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        summary.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        preference.setOnClickListener(view -> automatic.toggle());
+        preference.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        place(body, preference, 12);
+
+        LinearLayout alerts = row();
+        alerts.setPadding(0, dp(8), 0, dp(8));
+        alerts.setBackground(tappable(colors.page(), 12));
+        LinearLayout alertWords = column();
+        alertWords.setPadding(0, 0, dp(8), 0);
+        add(alertWords, getString(R.string.enable_update_alerts), 15, colors.ink(), false, 0);
+        add(alertWords, "Get notified when an update is ready", 13, colors.muted(), false, 4);
+        alerts.addView(alertWords, new LinearLayout.LayoutParams(0, -2, 1));
+        alerts.addView(new Mark(this, "chevron", colors.muted()), new LinearLayout.LayoutParams(dp(20), dp(20)));
+        alerts.setFocusable(true);
+        alerts.setContentDescription(getString(R.string.enable_update_alerts) + ", Get notified when an update is ready");
+        alerts.setOnClickListener(view -> requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, UPDATE_ALERTS_REQUEST));
         if (android.os.Build.VERSION.SDK_INT >= 33
             && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            View alerts = action(getString(R.string.enable_update_alerts), null, colors.surface(), colors.ink(),
-                () -> requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, UPDATE_ALERTS_REQUEST));
-            place(body, alerts, 8);
+            place(body, alerts, 4);
         }
 
-        place(body, action("Check now", null, colors.surface(), colors.ink(), () -> {
-            AppUpdates.check(this, true);
-            toast("Update check queued.");
-        }), 8);
-        View install = action("Install update", "down", colors.accent(), colors.onAccent(), () -> {
+        View install = action("Update", "download", colors.accent(), colors.onAccent(), () -> {
             if (getPackageManager().canRequestPackageInstalls()) {
                 AppUpdates.requestInstall(this);
             } else {
@@ -1618,18 +1675,70 @@ public final class MainActivity extends Activity {
                 }
             }
         });
-        place(body, install, 8);
-        place(body, action("Done", null, colors.ink(), colors.page(), dialog::dismiss), 16);
+        LinearLayout check = action("Check now", null, colors.accent(), colors.onAccent(), () -> {
+            AppUpdates.check(this, true);
+            toast("Update check queued.");
+        });
+        LinearLayout footer = row();
+        LinearLayout done = action("Done", null, colors.page(), colors.accent(), dialog::dismiss);
+        GradientDrawable buttonOutline = shape(colors.page(), 32);
+        buttonOutline.setStroke(dp(1), colors.accent());
+        done.setBackground(new RippleDrawable(ColorStateList.valueOf(
+            (colors.accent() & 0x00ffffff) | 0x28000000), buttonOutline, shape(colors.page(), 32)));
+        LinearLayout.LayoutParams doneParams = new LinearLayout.LayoutParams(0, -2, 1);
+        doneParams.rightMargin = dp(12);
+        footer.addView(done, doneParams);
+        FrameLayout primary = new FrameLayout(this);
+        primary.addView(check, new FrameLayout.LayoutParams(-1, -2));
+        primary.addView(install, new FrameLayout.LayoutParams(-1, -2));
+        footer.addView(primary, new LinearLayout.LayoutParams(0, -2, 1));
+        // Play Store-style actions sit directly under the version/update status, not in separate cards.
+        LinearLayout.LayoutParams footerParams = new LinearLayout.LayoutParams(-1, -2);
+        footerParams.topMargin = dp(16);
+        body.addView(footer, 2, footerParams);
 
+        Runnable resize = () -> { if (dialog.isShowing()) sizeSettingsPanel(dialog); };
         Runnable refresh = () -> {
-            status.setText(AppUpdates.status(this));
-            install.setVisibility(AppUpdates.readyToInstall(this) ? View.VISIBLE : View.GONE);
+            UpdateRelease available = AppUpdates.release(this);
+            String text = AppUpdates.status(this);
+            release.setText(available == null ? "Already up to date" : "Update available");
+            if (available == null && !"You're up to date.".equals(text)) release.setText("Check for updates");
+            status.setText(available == null ? ("You're up to date.".equals(text) ? "You're using the latest version." : text)
+                : text);
+            // Only actual failures get error color; an unchecked version is not an error.
+            String installState = AppUpdates.prefs(this).getString("installStatus", "");
+            boolean failed = "failed".equals(installState) || "invalid".equals(installState)
+                || "downloadFailed".equals(installState) || text.toLowerCase(Locale.ROOT).contains("couldn’t")
+                || text.toLowerCase(Locale.ROOT).contains("failed");
+            status.setTextColor(failed ? colors.expense() : colors.muted());
+            boolean ready = AppUpdates.readyToInstall(this);
+            if (ready) release.setText("Ready to install");
+            install.setVisibility(ready ? View.VISIBLE : View.GONE);
+            check.setVisibility(ready ? View.GONE : View.VISIBLE);
+            String actionLabel = available == null ? "Check now" : "Update";
+            ((TextView) check.getChildAt(0)).setText(actionLabel);
+            check.setContentDescription(actionLabel);
+            alerts.setVisibility(android.os.Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                ? View.VISIBLE : View.GONE);
+            card.removeCallbacks(resize);
+            card.post(resize);
         };
         SharedPreferences prefs = AppUpdates.prefs(this);
         SharedPreferences.OnSharedPreferenceChangeListener listener = (preferences, key) -> refresh.run();
+        android.view.ViewTreeObserver.OnWindowFocusChangeListener focusListener = focused -> {
+            if (focused) refresh.run();
+        };
         prefs.registerOnSharedPreferenceChangeListener(listener);
+        card.getViewTreeObserver().addOnWindowFocusChangeListener(focusListener);
         refresh.run();
-        showSettingsPanel(dialog, () -> prefs.unregisterOnSharedPreferenceChangeListener(listener));
+        showSettingsPanel(dialog, () -> {
+            card.removeCallbacks(resize);
+            prefs.unregisterOnSharedPreferenceChangeListener(listener);
+            if (card.getViewTreeObserver().isAlive()) {
+                card.getViewTreeObserver().removeOnWindowFocusChangeListener(focusListener);
+            }
+        });
     }
 
     private LinearLayout settingsPanel(Dialog dialog, String title) {

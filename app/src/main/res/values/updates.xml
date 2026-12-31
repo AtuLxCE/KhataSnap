@@ -1,4 +1,6 @@
 <resources>
+    <string name="automatic_updates_short">Automatic updates</string>
+    <string name="automatic_updates_summary">Download and install over an unmetered connection</string>
     <string name="automatic_updates">Automatically download and install updates</string>
     <string name="enable_update_alerts">Enable update alerts</string>
 </resources>
