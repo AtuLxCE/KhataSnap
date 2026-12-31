@@ -3,16 +3,23 @@ package np.paisaledger;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.drawable.Drawable;
 import android.view.View;
 
 @android.annotation.SuppressLint("ViewConstructor")
 final class Mark extends View {
     private final String icon;
     private final Paint pen = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Drawable settingsGear;
 
     Mark(Context context, String icon, int color) {
         super(context);
         this.icon = icon;
+        settingsGear = "settings".equals(icon) ? context.getDrawable(R.drawable.ic_settings).mutate() : null;
+        if (settingsGear != null) {
+            settingsGear.setTint(color);
+            settingsGear.setBounds(0, 0, 24, 24);
+        }
         pen.setColor(color);
         pen.setStrokeWidth(1.75f);
         pen.setStrokeCap(Paint.Cap.ROUND);
@@ -23,6 +30,7 @@ final class Mark extends View {
 
     void setColor(int color) {
         pen.setColor(color);
+        if (settingsGear != null) settingsGear.setTint(color);
         invalidate();
     }
 
@@ -66,6 +74,27 @@ final class Mark extends View {
                 line(canvas, 5, 12, 19, 12);
             }
             case "stop" -> canvas.drawRoundRect(6, 6, 18, 18, 2, 2, pen);
+            case "down" -> {
+                line(canvas, 12, 4, 12, 20);
+                line(canvas, 6, 14, 12, 20, 18, 14);
+            }
+            case "up" -> {
+                line(canvas, 12, 20, 12, 4);
+                line(canvas, 6, 10, 12, 4, 18, 10);
+            }
+            case "check" -> {
+                canvas.drawCircle(12, 12, 9, pen);
+                line(canvas, 7, 12, 11, 16, 17, 8);
+            }
+            case "theme" -> {
+                canvas.drawCircle(12, 12, 8, pen);
+                canvas.save();
+                canvas.clipRect(12, 3, 21, 21);
+                pen.setStyle(Paint.Style.FILL);
+                canvas.drawCircle(12, 12, 8, pen);
+                pen.setStyle(Paint.Style.STROKE);
+                canvas.restore();
+            }
             case "expense" -> {
                 line(canvas, 7, 17, 17, 7, 10, 7);
                 line(canvas, 17, 7, 17, 14);
@@ -97,14 +126,7 @@ final class Mark extends View {
                 line(canvas, 10, 11, 10.5f, 17);
                 line(canvas, 14, 11, 13.5f, 17);
             }
-            case "settings" -> {
-                canvas.drawCircle(12, 12, 2.5f, pen);
-                canvas.drawCircle(12, 12, 7.5f, pen);
-                for (int i = 0; i < 8; i++) {
-                    line(canvas, 12, 4.5f, 12, 2.5f);
-                    canvas.rotate(45, 12, 12);
-                }
-            }
+            case "settings" -> settingsGear.draw(canvas);
         }
         canvas.restore();
     }

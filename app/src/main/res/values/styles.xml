@@ -3,31 +3,38 @@
     <string name="remember_suggestions">Remember type and category changes</string>
     <string name="remember_word">Remember this spelling correction</string>
     <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
-        <item name="android:fontFamily">sans</item>
-        <item name="android:colorAccent">#14523F</item>
+        <item name="android:fontFamily">@font/geist</item>
+        <item name="android:colorAccent">#2F7A52</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowLightNavigationBar" tools:targetApi="27">true</item>
-        <item name="android:statusBarColor">#F7F8F5</item>
+        <item name="android:statusBarColor">#F7F5F0</item>
         <item name="android:navigationBarColor">#FFFFFF</item>
-        <item name="android:windowBackground">#F7F8F5</item>
+        <item name="android:windowBackground">#F7F5F0</item>
+        <item name="android:forceDarkAllowed" tools:targetApi="29">false</item>
     </style>
     <style name="AppThemeDark" parent="android:style/Theme.Material.NoActionBar">
-        <item name="android:fontFamily">sans</item>
-        <item name="android:colorAccent">#9CE7BD</item>
-        <item name="android:colorBackground">#12191A</item>
-        <item name="android:colorBackgroundFloating" tools:targetApi="23">#1B2526</item>
+        <item name="android:fontFamily">@font/geist</item>
+        <item name="android:colorAccent">#8FBFA0</item>
+        <item name="android:colorBackground">#0B0B0C</item>
+        <item name="android:colorBackgroundFloating">#161618</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowLightNavigationBar" tools:targetApi="27">false</item>
-        <item name="android:statusBarColor">#12191A</item>
-        <item name="android:navigationBarColor">#12191A</item>
-        <item name="android:windowBackground">#12191A</item>
+        <item name="android:statusBarColor">#0B0B0C</item>
+        <item name="android:navigationBarColor">#0B0B0C</item>
+        <item name="android:windowBackground">#0B0B0C</item>
+        <item name="android:forceDarkAllowed" tools:targetApi="29">false</item>
     </style>
     <style name="AppThemeAmoled" parent="AppThemeDark">
-        <item name="android:colorAccent">#A1EFC1</item>
+        <item name="android:colorAccent">#8FBFA0</item>
         <item name="android:colorBackground">#000000</item>
-        <item name="android:colorBackgroundFloating" tools:targetApi="23">#0D1413</item>
+        <item name="android:colorBackgroundFloating">#161618</item>
         <item name="android:statusBarColor">#000000</item>
         <item name="android:navigationBarColor">#000000</item>
         <item name="android:windowBackground">#000000</item>
+    </style>
+    <style name="QrViewerTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:colorAccent">#14523F</item>
+        <item name="android:windowBackground">#FFFFFF</item>
+        <item name="android:forceDarkAllowed" tools:targetApi="29">false</item>
     </style>
 </resources>

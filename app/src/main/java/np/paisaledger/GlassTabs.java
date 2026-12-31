@@ -21,14 +21,17 @@ import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
 import android.view.Gravity;
 import android.view.View;
+import android.view.MotionEvent;
+import android.view.ViewConfiguration;
+import android.view.HapticFeedbackConstants;
 import android.view.ViewOutlineProvider;
-import android.view.animation.PathInterpolator;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import androidx.annotation.RequiresApi;
 
 import java.util.function.IntConsumer;
 
+@android.annotation.SuppressLint("ViewConstructor")
 final class GlassTabs extends LinearLayout {
     static final int HEIGHT = 62;
     static final int BOTTOM_MARGIN = 12;
@@ -49,6 +52,7 @@ final class GlassTabs extends LinearLayout {
     private final Paint bitmapPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
     private Shader specular;
     private Shader edge;
+    private Shader selectionSheen;
     private View backdrop;
     private Bitmap sample;
     private boolean backdropDirty = true;
@@ -56,18 +60,26 @@ final class GlassTabs extends LinearLayout {
     private float position;
     private float stretch;
     private ValueAnimator motion;
+    private final IntConsumer onSelect;
+    private final int touchSlop;
+    private float downX;
+    private float downY;
+    private boolean scrubbing;
 
     GlassTabs(Context context, Appearance.Palette colors, int selected, IntConsumer select) {
         super(context);
         this.colors = colors;
+        onSelect = select;
+        touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
         this.selected = selected;
         position = selected;
         density = getResources().getDisplayMetrics().density;
-        blur = Build.VERSION.SDK_INT >= 31 ? new BackdropBlur(dp(14)) : null;
+        blur = Build.VERSION.SDK_INT >= 31 ? new BackdropBlur(dp(18)) : null;
         setOrientation(HORIZONTAL);
         setPadding(dp(5), dp(4), dp(5), dp(4));
         setWillNotDraw(false);
-        setElevation(dp(8));
+        setElevation(dp(10));
+        setClipToOutline(true);
         setOutlineProvider(new ViewOutlineProvider() {
             @Override public void getOutline(View view, Outline outline) {
                 outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), view.getHeight() / 2f);
@@ -80,7 +92,10 @@ final class GlassTabs extends LinearLayout {
             button.setGravity(Gravity.CENTER);
             button.setFocusable(true);
             button.setContentDescription(LABELS[i]);
-            button.setOnClickListener(view -> select.accept(index));
+            button.setOnClickListener(view -> {
+                if (selected != index) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                select.accept(index);
+            });
             GradientDrawable mask = new GradientDrawable();
             mask.setColor(Color.WHITE);
             mask.setCornerRadius(dp(26));
@@ -115,25 +130,26 @@ final class GlassTabs extends LinearLayout {
     }
 
     void select(int index) {
-        if (selected == index) return;
-        int previous = selected;
+        if (selected == index && Math.abs(position - index) < .001f) return;
         selected = index;
-        tintTabs();
         if (motion != null) motion.cancel();
         stretch = 0;
         if (!ValueAnimator.areAnimatorsEnabled()) {
             position = index;
+            tintTabs();
             invalidate();
             return;
         }
 
         motion = ValueAnimator.ofFloat(position, index);
-        motion.setDuration(340);
-        motion.setInterpolator(new PathInterpolator(.22f, .72f, .23f, 1f));
+        motion.setDuration(380);
+        // Damped response: continuous translation, a small elastic settle, no icon bounce.
+        motion.setInterpolator(TabMotion::spring);
         motion.addUpdateListener(animation -> {
             position = (float) animation.getAnimatedValue();
             float pulse = (float) Math.sin(Math.PI * animation.getAnimatedFraction());
-            stretch = dp(10) * pulse;
+            stretch = dp(6) * pulse;
+            tintTabs();
             invalidate();
         });
         motion.addListener(new AnimatorListenerAdapter() {
@@ -143,27 +159,59 @@ final class GlassTabs extends LinearLayout {
             }
         });
         motion.start();
-
-        icons[previous].animate().cancel();
-        icons[previous].animate().scaleX(1f).scaleY(1f).translationY(0).setDuration(180).start();
-        icons[index].animate().cancel();
-        icons[index].setScaleX(.82f);
-        icons[index].setScaleY(.82f);
-        icons[index].setTranslationY(dp(4));
-        icons[index].animate().scaleX(1f).scaleY(1f).translationY(0).setDuration(310)
-            .setInterpolator(new PathInterpolator(.2f, .85f, .25f, 1.18f)).start();
     }
 
     private void tintTabs() {
         for (int i = 0; i < LABELS.length; i++) {
             boolean active = i == selected;
-            int color = active ? colors.accent() : colors.muted();
+            float emphasis = Math.max(0f, 1f - Math.abs(position - i));
+            int color = blend(colors.muted(), colors.accent(), emphasis);
             getChildAt(i).setSelected(active);
             icons[i].setColor(color);
             captions[i].setTextColor(color);
             captions[i].setTypeface(android.graphics.Typeface.create(
                 active ? "sans-serif-medium" : "sans-serif", android.graphics.Typeface.NORMAL));
         }
+    }
+
+    @Override public boolean onInterceptTouchEvent(MotionEvent event) {
+        if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+            downX = event.getX();
+            downY = event.getY();
+            scrubbing = false;
+        } else if (event.getActionMasked() == MotionEvent.ACTION_MOVE
+                && Math.abs(event.getX() - downX) > touchSlop
+                && Math.abs(event.getX() - downX) > Math.abs(event.getY() - downY)) {
+            scrubbing = true;
+            if (motion != null) motion.cancel();
+            getParent().requestDisallowInterceptTouchEvent(true);
+            return true;
+        }
+        return scrubbing;
+    }
+
+    @Override public boolean onTouchEvent(MotionEvent event) {
+        if (!scrubbing) return super.onTouchEvent(event);
+        float slot = (getWidth() - getPaddingLeft() - getPaddingRight()) / (float) LABELS.length;
+        position = TabMotion.position(event.getX(), getPaddingLeft(), slot, LABELS.length);
+        tintTabs();
+        invalidate();
+        if (event.getActionMasked() == MotionEvent.ACTION_UP
+                || event.getActionMasked() == MotionEvent.ACTION_CANCEL) {
+            int target = event.getActionMasked() == MotionEvent.ACTION_CANCEL ? selected : Math.round(position);
+            scrubbing = false;
+            getParent().requestDisallowInterceptTouchEvent(false);
+            if (target != selected) {
+                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                onSelect.accept(target);
+            } else select(selected);
+            performClick();
+        }
+        return true;
+    }
+
+    @Override public boolean performClick() {
+        return super.performClick();
     }
 
     @Override protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
@@ -173,12 +221,15 @@ final class GlassTabs extends LinearLayout {
         glassOutline.addRoundRect(bounds, height / 2f, height / 2f, Path.Direction.CW);
         if (width == 0 || height == 0) return;
         specular = new LinearGradient(0, 0, width * .36f, height,
-            new int[]{alpha(Color.WHITE, 44), alpha(Color.WHITE, 10), Color.TRANSPARENT},
+            new int[]{alpha(Color.WHITE, colors.isDark() ? 18 : 36),
+                alpha(Color.WHITE, colors.isDark() ? 3 : 8), Color.TRANSPARENT},
             new float[]{0f, .44f, 1f}, Shader.TileMode.CLAMP);
         edge = new LinearGradient(0, 0, 0, height,
-            new int[]{alpha(Color.WHITE, 150), alpha(colors.border(), 240)},
+            new int[]{alpha(Color.WHITE, colors.isDark() ? 72 : 148), alpha(colors.border(), 84)},
             null, Shader.TileMode.CLAMP);
-        sample = null;
+        selectionSheen = new LinearGradient(0, dp(5), 0, height - dp(5),
+            alpha(Color.WHITE, colors.isDark() ? 22 : 48), alpha(colors.surface(), 8), Shader.TileMode.CLAMP);
+        releaseSample();
         backdropDirty = true;
     }
 
@@ -186,10 +237,12 @@ final class GlassTabs extends LinearLayout {
         if (getWidth() == 0 || getHeight() == 0) return;
         canvas.save();
         canvas.clipPath(glassOutline);
-        canvas.drawColor(colors.page());
-        if (Build.VERSION.SDK_INT >= 31) drawBackdrop(canvas);
+        // Never fill the dock opaquely: the live backdrop and the actual content below
+        // remain visible through the thin material, including on the no-blur fallback.
+        boolean blurred = Build.VERSION.SDK_INT >= 31 && drawBackdrop(canvas);
 
-        paint.setColor(alpha(colors.surface(), 186));
+        paint.setColor(alpha(colors.surface(), blurred ? (colors.isDark() ? 88 : 62)
+            : (colors.isDark() ? 208 : 192)));
         canvas.drawRoundRect(bounds, getHeight() / 2f, getHeight() / 2f, paint);
         paint.setShader(specular);
         paint.setAlpha(255);
@@ -201,7 +254,7 @@ final class GlassTabs extends LinearLayout {
         paint.setShader(edge);
         paint.setAlpha(255);
         paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(dp(1));
+        paint.setStrokeWidth(density * .75f);
         canvas.drawRoundRect(bounds, getHeight() / 2f, getHeight() / 2f, paint);
         paint.setStyle(Paint.Style.FILL);
         paint.setShader(null);
@@ -209,45 +262,71 @@ final class GlassTabs extends LinearLayout {
 
     private void drawHighlight(Canvas canvas) {
         float tabWidth = (getWidth() - getPaddingLeft() - getPaddingRight()) / (float) LABELS.length;
-        float center = getPaddingLeft() + tabWidth * (position + .5f);
+        float visualPosition = Math.max(0f, Math.min(LABELS.length - 1f, position));
+        float center = getPaddingLeft() + tabWidth * (visualPosition + .5f);
         float half = tabWidth / 2f - dp(4) + stretch / 2f;
-        highlight.set(center - half, dp(6), center + half, getHeight() - dp(6));
+        highlight.set(Math.max(dp(5), center - half), dp(5),
+            Math.min(getWidth() - dp(5), center + half), getHeight() - dp(5));
         float radius = highlight.height() / 2f;
-        paint.setColor(alpha(colors.tint(), 232));
+        paint.setColor(alpha(colors.tint(), colors.isDark() ? 140 : 118));
         canvas.drawRoundRect(highlight, radius, radius, paint);
-        paint.setColor(alpha(colors.accent(), 62));
+        paint.setShader(selectionSheen);
+        canvas.drawRoundRect(highlight, radius, radius, paint);
+        paint.setShader(null);
+        paint.setColor(alpha(Color.WHITE, colors.isDark() ? 48 : 100));
         paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(dp(1));
+        paint.setStrokeWidth(density * .65f);
         canvas.drawRoundRect(highlight, radius, radius, paint);
         paint.setStyle(Paint.Style.FILL);
     }
 
     @RequiresApi(31)
-    private void drawBackdrop(Canvas canvas) {
-        if (blur == null || !canvas.isHardwareAccelerated() || backdrop == null) return;
+    private boolean drawBackdrop(Canvas canvas) {
+        if (blur == null || !canvas.isHardwareAccelerated() || backdrop == null) return false;
 
-        if (backdropDirty && backdrop.getWidth() > 0) {
+        int padding = dp(24);
+        if (backdropDirty && backdrop.getWidth() > 0 && getWidth() > 0 && getHeight() > 0) {
             // Capture just the area behind the bar, at reduced resolution to limit redraw cost.
             if (sample == null) {
-                sample = Bitmap.createBitmap(Math.max(1, getWidth() / 4),
-                    Math.max(1, getHeight() / 4), Bitmap.Config.ARGB_8888);
+                sample = Bitmap.createBitmap(Math.max(1, (getWidth() + padding * 2) / 4),
+                    Math.max(1, (getHeight() + padding * 2) / 4), Bitmap.Config.ARGB_8888);
             }
             Canvas snapshot = new Canvas(sample);
             snapshot.drawColor(colors.page());
-            snapshot.scale((float) sample.getWidth() / getWidth(), (float) sample.getHeight() / getHeight());
+            snapshot.scale((float) sample.getWidth() / (getWidth() + padding * 2),
+                (float) sample.getHeight() / (getHeight() + padding * 2));
             backdrop.getLocationInWindow(sourceLocation);
             getLocationInWindow(glassLocation);
-            snapshot.translate(sourceLocation[0] - glassLocation[0], sourceLocation[1] - glassLocation[1]);
+            snapshot.translate(padding + sourceLocation[0] - glassLocation[0],
+                padding + sourceLocation[1] - glassLocation[1]);
             backdrop.draw(snapshot);
-            blur.record(sample, bounds, getWidth(), getHeight(), bitmapPaint);
+            blur.record(sample, getWidth(), getHeight(), padding, bitmapPaint);
             backdropDirty = false;
         }
+        canvas.save();
+        canvas.translate(-padding, -padding);
         blur.draw(canvas);
+        canvas.restore();
+        return blur.ready();
     }
 
     @Override protected void onDetachedFromWindow() {
         if (motion != null) motion.cancel();
+        releaseSample();
+        backdrop = null;
+        if (Build.VERSION.SDK_INT >= 31 && blur != null) blur.clear();
         super.onDetachedFromWindow();
+    }
+
+    private void releaseSample() {
+        // RenderNode may retain a recorded bitmap until the next frame; do not recycle it early.
+        sample = null;
+    }
+
+    private static int blend(int from, int to, float amount) {
+        return Color.rgb(Math.round(Color.red(from) + (Color.red(to) - Color.red(from)) * amount),
+            Math.round(Color.green(from) + (Color.green(to) - Color.green(from)) * amount),
+            Math.round(Color.blue(from) + (Color.blue(to) - Color.blue(from)) * amount));
     }
 
     private int dp(float value) {
@@ -266,15 +345,23 @@ final class GlassTabs extends LinearLayout {
             layer.setRenderEffect(RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP));
         }
 
-        void record(Bitmap sample, RectF bounds, int width, int height, Paint bitmapPaint) {
-            layer.setPosition(0, 0, width, height);
+        void record(Bitmap sample, int width, int height, int padding, Paint bitmapPaint) {
+            layer.setPosition(0, 0, width + padding * 2, height + padding * 2);
             Canvas drawing = layer.beginRecording();
-            drawing.drawBitmap(sample, null, bounds, bitmapPaint);
+            drawing.drawBitmap(sample, null, new RectF(0, 0, width + padding * 2, height + padding * 2), bitmapPaint);
             layer.endRecording();
         }
 
         void draw(Canvas canvas) {
             if (layer.hasDisplayList()) canvas.drawRenderNode(layer);
+        }
+
+        boolean ready() {
+            return layer.hasDisplayList();
+        }
+
+        void clear() {
+            layer.discardDisplayList();
         }
     }
 }

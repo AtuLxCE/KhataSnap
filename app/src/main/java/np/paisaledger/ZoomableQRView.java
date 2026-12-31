@@ -1,8 +1,10 @@
 package np.paisaledger;
 
 import android.content.Context;
+import android.animation.ValueAnimator;
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.Canvas;
 import android.graphics.Matrix;
 import android.graphics.RectF;
 import android.graphics.drawable.BitmapDrawable;
@@ -28,10 +30,12 @@ final class ZoomableQRView extends ImageView {
     private float minScale = 1f;
     private float maxScale = 1f;
     private boolean ready;
+    private ValueAnimator zoomMotion;
 
     ZoomableQRView(Context context) {
         super(context);
         setScaleType(ScaleType.MATRIX);
+        setCropToPadding(true);
         setBackgroundColor(Color.WHITE);
         setContentDescription("Payment QR code. Pinch or double-tap to zoom.");
         scaleDetector = new ScaleGestureDetector(context,
@@ -43,6 +47,7 @@ final class ZoomableQRView extends ImageView {
             });
         gestureDetector = new GestureDetector(context, new GestureDetector.SimpleOnGestureListener() {
             @Override public boolean onDown(MotionEvent event) {
+                if (zoomMotion != null) zoomMotion.cancel();
                 return true;
             }
 
@@ -60,10 +65,20 @@ final class ZoomableQRView extends ImageView {
                 float current = values[Matrix.MSCALE_X];
                 float target = current > baseScale * 1.5f ? baseScale
                     : Math.min(maxScale, baseScale * 2.5f);
-                float factor = target / current;
-                matrix.postScale(factor, factor, event.getX(), event.getY());
-                clampTranslation();
-                setImageMatrix(matrix);
+                if (!ValueAnimator.areAnimatorsEnabled()) {
+                    zoom(target / current, event.getX(), event.getY());
+                    return true;
+                }
+                zoomMotion = ValueAnimator.ofFloat(current, target);
+                float focusX = event.getX();
+                float focusY = event.getY();
+                zoomMotion.setDuration(220);
+                zoomMotion.addUpdateListener(animation -> {
+                    matrix.getValues(values);
+                    zoom((float) animation.getAnimatedValue() / values[Matrix.MSCALE_X],
+                        focusX, focusY);
+                });
+                zoomMotion.start();
                 return true;
             }
         });
@@ -84,6 +99,7 @@ final class ZoomableQRView extends ImageView {
 
     @Override protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
         super.onSizeChanged(width, height, oldWidth, oldHeight);
+        if (zoomMotion != null) zoomMotion.cancel();
         configureBase();
     }
 
@@ -163,5 +179,21 @@ final class ZoomableQRView extends ImageView {
 
     @Override public boolean performClick() {
         return super.performClick();
+    }
+
+    @Override protected void onDraw(Canvas canvas) {
+        // ImageView's MATRIX mode can draw beyond its measured area when zoomed.
+        // Keep the white gutter and the controls outside the image viewport intact.
+        int saved = canvas.save();
+        float gutter = 12f * getResources().getDisplayMetrics().density;
+        canvas.clipRect(gutter, gutter, Math.max(gutter, getWidth() - gutter),
+            Math.max(gutter, getHeight() - gutter));
+        super.onDraw(canvas);
+        canvas.restoreToCount(saved);
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        if (zoomMotion != null) zoomMotion.cancel();
+        super.onDetachedFromWindow();
     }
 }

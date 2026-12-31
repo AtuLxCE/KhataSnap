@@ -33,7 +33,7 @@ KhataSnap is an offline, privacy-first ledger. Please preserve these properties:
 - **Private by default.** Do not store microphone recordings, upload ledgers, or commit QR images, databases, keystores, or signing credentials.
 - **Money is exact.** Store amounts as integer paisa. Use Nepal time (`Asia/Kathmandu`) for dates and months, and keep the UI in English.
 - **Voice works offline.** Speech recognition runs on-device using the bundled models and local feedback tables.
-- **QR sharing is narrow.** Share saved PNG files through the existing `FileProvider` grant and temporary read permission. Keep the fullscreen viewer high-contrast with a white background and maximum screen brightness so codes scan easily. Removing or cancelling a share must not require granting persistent access.
+- **QR sharing is narrow.** Share saved PNG files through the existing `FileProvider` grant and temporary read permission. Keep the fullscreen QR image on a white scanning surface with maximum screen brightness; its header and controls follow the app theme. Removing or cancelling a share must not require granting persistent access.
 - **Platform support.** Android 8.0+ (API 26), `arm64-v8a` and `x86_64`, Java 17, compile SDK 36, target SDK 35.
 
 Avoid new dependencies unless they are necessary and license-compatible. The app is intentionally small and uses Android framework APIs plus AndroidX Core and ZXing.
@@ -41,7 +41,7 @@ Avoid new dependencies unless they are necessary and license-compatible. The app
 ## Code style
 
 - Match the existing Java style: four-space indentation, braces on the same line, descriptive names, and concise comments only where behavior is not obvious.
-- Build screens programmatically using the existing helpers (`text`, `action`, `iconButton`, `panel`, `shape`, `tappable`) and the `Appearance.Palette` colors so Light, Dark, and AMOLED themes stay consistent. The fullscreen QR viewer is deliberately white for scan contrast.
+- Build screens programmatically using the existing helpers (`text`, `action`, `iconButton`, `panel`, `shape`, `tappable`) and the `Appearance.Palette` colors so Light and AMOLED Dark themes stay consistent. System resolves to one of those themes using Android's night-mode configuration. The fullscreen QR scanning surface is deliberately white for scan contrast.
 - Give icon-only controls a content description and keep touch targets at least 48 dp where practical.
 - Keep user-facing text plain and actionable. If you add strings that should be translated later, place them in resources; existing one-off UI strings live inline in the current style.
 - Keep changes focused. Do not reformat unrelated code.
@@ -59,7 +59,7 @@ Add unit tests for parser, storage, or formatting changes. For UI changes, inclu
 1. Add, rename, and delete a QR image.
 2. Open a saved QR in fullscreen, pinch and double-tap to zoom, pan, and share it.
 3. Record an expense, review the parsed fields, save it, then edit or delete it in Activity.
-4. Switch between Light, Dark, and AMOLED themes.
+4. Switch between Light, Dark, and System. Verify that System follows Android's dark-mode setting, explicit choices ignore it, and the fullscreen viewer has themed controls surrounding a white QR scanning surface.
 
 An emulator or physical device running Android 8.0 or newer is useful for native speech checks. Never attach a real bank QR code to public release notes, issues, or pull requests.
 
