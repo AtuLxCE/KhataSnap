@@ -1,9 +1,13 @@
 package np.paisaledger;
 
+import static np.paisaledger.TransactionParser.Category;
+import static np.paisaledger.TransactionParser.Kind;
+
 import android.content.ContentValues;
 import android.content.Context;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteConstraintException;
 import android.database.sqlite.SQLiteOpenHelper;
 
 import org.json.JSONArray;
@@ -15,21 +19,22 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
 
 final class LedgerStore extends SQLiteOpenHelper {
     private static final String[][] BACKUP_TABLES = {
+        {"custom_categories", "category_id", "kind", "label"},
         {"entries", "id", "kind", "category", "paisa", "note", "day", "wallet"},
         {"feedback", "phrase", "kind", "category", "updated"},
         {"word_feedback", "heard", "corrected", "updated"},
         {"qr", "id", "label", "file"}
     };
 
-    record Entry(long id, TransactionParser.Kind kind, TransactionParser.Category category,
-                 long paisa, String note, String day, String wallet) {}
+    record Entry(long id, Kind kind, Category category, long paisa, String note, String day, String wallet) {}
     record Qr(long id, String label, String file) {}
 
     LedgerStore(Context context) {
-        super(context, "ledger.db", null, 3);
+        super(context, "ledger.db", null, 4);
     }
 
     @Override public void onCreate(SQLiteDatabase db) {
@@ -41,26 +46,60 @@ final class LedgerStore extends SQLiteOpenHelper {
             + " category TEXT NOT NULL, updated INTEGER NOT NULL)");
         db.execSQL("CREATE TABLE qr (id INTEGER PRIMARY KEY, label TEXT NOT NULL, file TEXT UNIQUE NOT NULL)");
         createCorrections(db);
+        createCategories(db);
     }
 
     private void createCorrections(SQLiteDatabase db) {
         db.execSQL("CREATE TABLE word_feedback (heard TEXT PRIMARY KEY, corrected TEXT NOT NULL, updated INTEGER NOT NULL)");
     }
 
+    private void createCategories(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE custom_categories (category_id TEXT PRIMARY KEY NOT NULL, kind TEXT NOT NULL,"
+            + " label TEXT NOT NULL, name_key TEXT NOT NULL, UNIQUE(kind, name_key))");
+    }
+
     @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
         if (oldVersion < 2) createCorrections(db);
         if (oldVersion < 3) db.execSQL("ALTER TABLE entries ADD COLUMN wallet TEXT NOT NULL DEFAULT 'Cash'");
+        if (oldVersion < 4) createCategories(db);
+    }
+
+    List<Category> customCategories() {
+        List<Category> result = new ArrayList<>();
+        try (Cursor cursor = getReadableDatabase().query("custom_categories", new String[]{"category_id", "kind", "label"},
+            null, null, null, null, "name_key, kind")) {
+            while (cursor.moveToNext()) {
+                result.add(readCategory(cursor.getString(0), Kind.valueOf(cursor.getString(1)), cursor.getString(2)));
+            }
+        }
+        return result;
+    }
+
+    void addCategory(String name, Kind kind) {
+        Category category = Category.newCustom(name, kind);
+        ContentValues values = new ContentValues();
+        values.put("category_id", category.id());
+        values.put("kind", category.kind().name());
+        values.put("label", category.label());
+        values.put("name_key", Category.nameKey(category.label()));
+        try {
+            getWritableDatabase().insertOrThrow("custom_categories", null, values);
+        } catch (SQLiteConstraintException error) {
+            throw new IllegalArgumentException("A category with this name already exists.", error);
+        }
     }
 
     List<Entry> entries(String from, String until, int limit) {
         List<Entry> entries = new ArrayList<>();
         String filter = from == null ? null : "day >= ? AND day < ?";
         String[] dates = from == null ? null : new String[]{from, until};
-        try (Cursor cursor = getReadableDatabase().query("entries", null, filter, dates, null, null,
-            "day DESC, id DESC", limit > 0 ? Integer.toString(limit) : null)) {
+        String[] columns = {"e.id", "e.kind", "e.category", "e.paisa", "e.note", "e.day", "e.wallet", "c.label"};
+        try (Cursor cursor = getReadableDatabase().query("entries e LEFT JOIN custom_categories c ON c.category_id=e.category",
+            columns, filter, dates, null, null, "e.day DESC, e.id DESC", limit > 0 ? Integer.toString(limit) : null)) {
             while (cursor.moveToNext()) {
-                entries.add(new Entry(cursor.getLong(0), TransactionParser.Kind.valueOf(cursor.getString(1)),
-                    TransactionParser.Category.valueOf(cursor.getString(2)), cursor.getLong(3), cursor.getString(4),
+                Kind kind = Kind.valueOf(cursor.getString(1));
+                entries.add(new Entry(cursor.getLong(0), kind,
+                    readCategory(cursor.getString(2), kind, cursor.getString(7)), cursor.getLong(3), cursor.getString(4),
                     cursor.getString(5), cursor.getString(6)));
             }
         }
@@ -71,9 +110,16 @@ final class LedgerStore extends SQLiteOpenHelper {
         SQLiteDatabase db = getWritableDatabase();
         db.beginTransaction();
         try {
+            if (!entry.category.appliesTo(entry.kind)) throw new IllegalArgumentException("Category does not match transaction type");
+            if (entry.category.isCustom()) {
+                try (Cursor category = db.query("custom_categories", new String[]{"category_id"}, "category_id = ? AND kind = ?",
+                    new String[]{entry.category.id(), entry.kind.name()}, null, null, null)) {
+                    if (!category.moveToFirst()) throw new IllegalStateException("Category is no longer available");
+                }
+            }
             ContentValues row = new ContentValues();
             row.put("kind", entry.kind.name());
-            row.put("category", entry.category.name());
+            row.put("category", entry.category.id());
             row.put("paisa", entry.paisa);
             row.put("note", entry.note);
             row.put("day", entry.day);
@@ -87,7 +133,7 @@ final class LedgerStore extends SQLiteOpenHelper {
                 ContentValues feedback = new ContentValues();
                 feedback.put("phrase", feedbackKey);
                 feedback.put("kind", entry.kind.name());
-                feedback.put("category", entry.category.name());
+                feedback.put("category", entry.category.id());
                 feedback.put("updated", System.currentTimeMillis());
                 db.insertWithOnConflict("feedback", null, feedback, SQLiteDatabase.CONFLICT_REPLACE);
                 db.execSQL("DELETE FROM feedback WHERE phrase IN "
@@ -110,15 +156,20 @@ final class LedgerStore extends SQLiteOpenHelper {
 
     List<TransactionParser.Preference> preferences() {
         List<TransactionParser.Preference> result = new ArrayList<>();
-        try (Cursor cursor = getReadableDatabase().query("feedback", new String[]{"phrase", "kind", "category"},
-            null, null, null, null, "updated DESC, rowid DESC")) {
+        String[] columns = {"f.phrase", "f.kind", "f.category", "c.label"};
+        try (Cursor cursor = getReadableDatabase().query("feedback f LEFT JOIN custom_categories c ON c.category_id=f.category",
+            columns, null, null, null, null, "f.updated DESC, f.rowid DESC")) {
             while (cursor.moveToNext()) {
-                result.add(new TransactionParser.Preference(cursor.getString(0),
-                    TransactionParser.Kind.valueOf(cursor.getString(1)),
-                    TransactionParser.Category.valueOf(cursor.getString(2))));
+                Kind kind = Kind.valueOf(cursor.getString(1));
+                result.add(new TransactionParser.Preference(cursor.getString(0), kind,
+                    readCategory(cursor.getString(2), kind, cursor.getString(3))));
             }
         }
         return result;
+    }
+
+    private static Category readCategory(String id, Kind kind, String customLabel) {
+        return customLabel == null ? Category.builtIn(id) : new Category(id, customLabel, kind, Set.of());
     }
 
     Map<String, String> corrections() {
@@ -204,6 +255,7 @@ final class LedgerStore extends SQLiteOpenHelper {
         db.beginTransaction();
         try {
             List<Qr> previousCodes = codes();
+            Map<String, Category> customCategories = new HashMap<>();
             for (String[] table : BACKUP_TABLES) {
                 JSONArray rows = data.getJSONArray(table[0]);
                 db.delete(table[0], null, null);
@@ -220,11 +272,25 @@ final class LedgerStore extends SQLiteOpenHelper {
                             Object value = row.get(column);
                             if (!(value instanceof String text)) throw new JSONException(column);
                             switch (column) {
-                                case "kind" -> TransactionParser.Kind.valueOf(text);
-                                case "category" -> TransactionParser.Category.valueOf(text);
+                                case "kind" -> Kind.valueOf(text);
                                 case "day" -> LocalDate.parse(text);
                             }
                             values.put(column, text);
+                        }
+                    }
+                    if ("custom_categories".equals(table[0])) {
+                        Category category = Category.custom(values.getAsString("category_id"), values.getAsString("label"),
+                            Kind.valueOf(values.getAsString("kind")));
+                        values.put("label", category.label());
+                        values.put("name_key", Category.nameKey(category.label()));
+                        customCategories.put(category.id(), category);
+                    }
+                    if (values.containsKey("category")) {
+                        String id = values.getAsString("category");
+                        Category category = customCategories.get(id);
+                        if (category == null) category = Category.builtIn(id);
+                        if (!category.appliesTo(Kind.valueOf(values.getAsString("kind")))) {
+                            throw new JSONException("Category does not match transaction type");
                         }
                     }
                     db.insertOrThrow(table[0], null, values);

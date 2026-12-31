@@ -75,6 +75,7 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.EnumMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -548,12 +549,12 @@ public final class MainActivity extends Activity {
         LinearLayout words = column();
         words.setPadding(dp(16), 0, dp(8), 0);
         boolean hasNote = !entry.note().isBlank();
-        TextView name = add(words, hasNote ? entry.note() : entry.category().label, 18, colors.ink(), true, 0);
+        TextView name = add(words, hasNote ? entry.note() : entry.category().label(), 18, colors.ink(), true, 0);
         name.setMaxLines(1);
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
         String date = LocalDate.parse(entry.day()).format(DAY);
         String detail = tab == Tab.ACTIVITY ? (income ? "Income" : "Expense") : date;
-        add(words, (hasNote ? entry.category().label + " · " + detail : detail) + " · " + entry.wallet(), 14, colors.muted(), false, 4);
+        add(words, (hasNote ? entry.category().label() + " · " + detail : detail) + " · " + entry.wallet(), 14, colors.muted(), false, 4);
         card.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
         String amount = figuresVisible ? (income ? "+" : "−") + currency(entry.paisa()).substring(4) : HIDDEN_FIGURE;
         TextView value = text(amount, 18,
@@ -624,15 +625,17 @@ public final class MainActivity extends Activity {
             empty(content, "insights", "No spending this month", "Expense categories will appear after you add entries.");
             return;
         }
-        Map<Category, Long> categories = new EnumMap<>(Category.class);
+        Map<Category, Long> categories = new LinkedHashMap<>();
+        for (Category category : Category.builtIns()) categories.put(category, 0L);
         for (LedgerStore.Entry entry : records) {
             if (entry.kind() == Kind.EXPENSE) categories.merge(entry.category(), entry.paisa(), Long::sum);
         }
+        categories.values().removeIf(value -> value == 0L);
         List<Map.Entry<Category, Long>> sorted = new ArrayList<>(categories.entrySet());
         if (figuresVisible) sorted.sort(Map.Entry.<Category, Long>comparingByValue().reversed());
         LinearLayout breakdown = column();
         for (Map.Entry<Category, Long> category : sorted) {
-            String title = category.getKey().label;
+            String title = category.getKey().label();
             long value = category.getValue();
             if (figuresVisible) title += " · " + Math.round(value * 100.0 / expense) + "%";
             heading(breakdown, title, figure(value), null, breakdown.getChildCount() == 0 ? 0 : 24);
@@ -816,7 +819,7 @@ public final class MainActivity extends Activity {
         }
         Dialog dialog = new Dialog(this);
         LinearLayout body = settingsPanel(dialog, "Smart entry");
-        add(body, "Say the amount and what the transaction was for.", 15, colors.muted(), false, 8);
+        add(body, "Say the amount, what it was for, and when it happened.", 15, colors.muted(), false, 8);
         LinearLayout record = action(dictationReady ? "Start recording" : "Set up dictation",
             "mic", colors.ink(), colors.page(), () -> {
                 dialog.dismiss();
@@ -1016,9 +1019,11 @@ public final class MainActivity extends Activity {
             setCategories(category, available, selectedKind(kinds, expenseChoice, incomeChoice), selected);
         });
 
-        add(form, "Date", 13, colors.ink(), true, 11);
+        TextView dateLabel = add(form, "Payment date", 13, colors.ink(), true, 11);
         LocalDate[] day = {editing ? LocalDate.parse(existing.day()) : smart != null ? smart.date() : LocalDate.now(NEPAL)};
         TextView date = text(day[0].format(DAY), 16, colors.accent(), true);
+        date.setId(View.generateViewId());
+        dateLabel.setLabelFor(date.getId());
         date.setGravity(Gravity.CENTER_VERTICAL);
         date.setMinHeight(dp(45));
         date.setOnClickListener(v -> new DatePickerDialog(this,
@@ -1110,7 +1115,7 @@ public final class MainActivity extends Activity {
             Category selectedCategory = available.get(category.getSelectedItemPosition());
             String key = "";
             if (learnCategories && learn.isChecked()
-                && (parsed.kind() != selectedKind || parsed.category() != selectedCategory)) {
+                && (parsed.kind() != selectedKind || !parsed.category().equals(selectedCategory))) {
                 key = TransactionParser.learningKey(description);
             }
             TransactionParser.WordCorrection correction = fromVoice && learnWord.isChecked()
@@ -1154,11 +1159,15 @@ public final class MainActivity extends Activity {
 
     private void setCategories(Spinner spinner, List<Category> available, Kind kind, Category preferred) {
         available.clear();
-        for (Category option : Category.values()) {
-            if (kind == null || option == Category.OTHER || option.kind == kind) available.add(option);
+        for (Category option : Category.builtIns()) {
+            if (option != Category.OTHER && (kind == null || option.appliesTo(kind))) available.add(option);
         }
+        for (Category option : store.customCategories()) {
+            if (kind == null || option.appliesTo(kind)) available.add(option);
+        }
+        available.add(Category.OTHER);
         List<String> labels = new ArrayList<>();
-        for (Category option : available) labels.add(option.label);
+        for (Category option : available) labels.add(option.label());
         setAdapter(spinner, labels);
         int index = available.indexOf(preferred);
         spinner.setSelection(index >= 0 ? index : available.indexOf(Category.OTHER));
@@ -1225,6 +1234,8 @@ public final class MainActivity extends Activity {
             connectionColor(connection), () -> new ConnectionEditor().show()), 0);
         place(body, settingsItem("Backup & restore", "Export or import your ledger data",
             "download", this::backupSettings), 8);
+        place(body, settingsItem("Custom categories", "Add categories for expenses and income",
+            "plus", this::categorySettings), 8);
         rule(body, 16);
         String theme = appearance.label;
         if (appearance == Appearance.SYSTEM) theme += " · currently " + (colors.isDark() ? "Dark" : "Light");
@@ -1256,10 +1267,52 @@ public final class MainActivity extends Activity {
         };
     }
 
+    private void categorySettings() {
+        Dialog dialog = new Dialog(this);
+        LinearLayout body = settingsPanel(dialog, "Custom categories");
+        place(body, action("Add category", "plus", colors.ink(), colors.page(), this::addCategory), 12);
+        List<Category> categories = store.customCategories();
+        for (Kind kind : Kind.values()) {
+            if (categories.stream().noneMatch(category -> category.kind() == kind)) continue;
+            TextView heading = add(body, kind == Kind.EXPENSE ? "Expense" : "Income", 15, colors.muted(), true, 14);
+            ViewCompat.setAccessibilityHeading(heading, true);
+            for (Category category : categories) {
+                if (category.kind() == kind) add(body, category.label(), 17, colors.ink(), false, 6);
+            }
+        }
+        showSettingsPanel(dialog, null);
+    }
+
+    private void addCategory() {
+        Dialog dialog = new Dialog(this);
+        LinearLayout body = settingsPanel(dialog, "Add category");
+        EditText name = labeledField(body, "Category name", "e.g. Pet care", "",
+            InputType.TYPE_TEXT_FLAG_CAP_WORDS, Category.MAX_NAME);
+        RadioGroup kinds = new RadioGroup(this);
+        kinds.setOrientation(RadioGroup.HORIZONTAL);
+        RadioButton expense = kindButton(kinds, "Expense");
+        RadioButton income = kindButton(kinds, "Income");
+        kinds.check(expense.getId());
+        place(body, kinds, 8);
+        place(body, action("Save", null, colors.ink(), colors.page(), () -> {
+            try {
+                store.addCategory(name.getText().toString(), selectedKind(kinds, expense, income));
+                dialog.dismiss();
+                categorySettings();
+            } catch (IllegalArgumentException error) {
+                name.setError(error.getMessage());
+                name.requestFocus();
+            } catch (RuntimeException error) {
+                toast("Couldn’t save the category.");
+            }
+        }), 12);
+        showSettingsPanel(dialog, null);
+    }
+
     private void backupSettings() {
         Dialog dialog = new Dialog(this);
         LinearLayout body = settingsPanel(dialog, "Backup & restore");
-        add(body, "Backups include transactions, saved QR codes, and learned voice suggestions.",
+        add(body, "Backups include transactions, custom categories, saved QR codes, and learned voice suggestions.",
             14, colors.muted(), false, 6);
         place(body, settingsItem("Export backup", "Save a copy to a location you choose", "download", () ->
             pickBackupFile(true)), 16);
@@ -1282,7 +1335,7 @@ public final class MainActivity extends Activity {
 
     private void confirmBackupRestore(Uri file) {
         new AlertDialog.Builder(this).setTitle("Restore this backup?")
-            .setMessage("This replaces your current transactions, saved QR codes, and learned voice suggestions.")
+            .setMessage("This replaces your current transactions, custom categories, saved QR codes, and learned voice suggestions.")
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Restore", (dialog, button) -> runBackup(file, false))
             .show();
@@ -1345,11 +1398,11 @@ public final class MainActivity extends Activity {
             LinearLayout body = settingsPanel(dialog, "OpenAI connection");
             add(body, "Smart entry sends your text or selected image to this endpoint.",
                 13, colors.muted(), false, 4);
-            address = connectionField(body, "Endpoint", "HTTPS Chat Completions URL",
+            address = labeledField(body, "Endpoint", "HTTPS Chat Completions URL",
                 openAiSettings.url(), InputType.TYPE_TEXT_VARIATION_URI, 2048);
-            model = connectionField(body, "Model or deployment", "Model name",
+            model = labeledField(body, "Model or deployment", "Model name",
                 openAiSettings.model(), InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS, 160);
-            key = connectionField(body, "API key", openAiSettings.hasKey() ? "Saved key · enter to replace" : "API key",
+            key = labeledField(body, "API key", openAiSettings.hasKey() ? "Saved key · enter to replace" : "API key",
                 "", InputType.TYPE_TEXT_VARIATION_PASSWORD, 4096);
             key.setTransformationMethod(android.text.method.PasswordTransformationMethod.getInstance());
             key.setSaveEnabled(false);
@@ -1507,7 +1560,7 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private EditText connectionField(LinearLayout parent, String label, String hint, String value, int flags, int maxLength) {
+    private EditText labeledField(LinearLayout parent, String label, String hint, String value, int flags, int maxLength) {
         TextView caption = add(parent, label, 13, colors.ink(), true, 8);
         EditText input = field(hint, value, InputType.TYPE_CLASS_TEXT | flags, maxLength);
         input.setSingleLine(true);

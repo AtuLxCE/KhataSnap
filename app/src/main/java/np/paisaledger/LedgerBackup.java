@@ -23,7 +23,7 @@ import java.util.zip.ZipOutputStream;
 
 final class LedgerBackup {
     private static final String FORMAT = "khatasnap-backup";
-    private static final int VERSION = 1;
+    private static final int VERSION = 2;
     private static final int MAX_MANIFEST = 16 * 1024 * 1024;
     private static final int MAX_IMAGE = 64 * 1024 * 1024;
 
@@ -85,10 +85,12 @@ final class LedgerBackup {
             ByteArrayOutputStream metadata = new ByteArrayOutputStream();
             copyLimited(zip, metadata, MAX_MANIFEST);
             JSONObject manifest = new JSONObject(new String(metadata.toByteArray(), StandardCharsets.UTF_8));
-            if (!FORMAT.equals(manifest.getString("format")) || manifest.getInt("version") != VERSION) {
+            int version = manifest.getInt("version");
+            if (!FORMAT.equals(manifest.getString("format")) || (version != 1 && version != VERSION)) {
                 throw new IOException("Unsupported backup format");
             }
             JSONObject data = manifest.getJSONObject("ledger");
+            if (version == 1) data.put("custom_categories", new JSONArray());
             JSONArray codes = data.getJSONArray("qr");
             for (int i = 0; i < codes.length(); i++) {
                 requireEntry(zip, imageEntry(i));

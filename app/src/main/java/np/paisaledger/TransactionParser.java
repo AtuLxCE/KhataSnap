@@ -11,34 +11,74 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 final class TransactionParser {
     enum Kind { EXPENSE, INCOME }
 
-    enum Category {
-        FOOD("Food & drink", Kind.EXPENSE, "food lunch dinner breakfast coffee tea momo khaja"),
-        TRANSPORT("Transport", Kind.EXPENSE, "bus taxi cab pathao indrive petrol diesel fare"),
-        GROCERIES("Groceries", Kind.EXPENSE, "grocery groceries vegetable vegetables rice milk"),
-        SHOPPING("Shopping", Kind.EXPENSE, "shopping clothes shoes"),
-        BILLS("Home & bills", Kind.EXPENSE, "rent internet electricity water utility recharge"),
-        HEALTH("Health", Kind.EXPENSE, "hospital doctor pharmacy medicine"),
-        EDUCATION("Education", Kind.EXPENSE, "school tuition course college"),
-        SALARY("Salary", Kind.INCOME, "salary wage"),
-        BUSINESS("Business & freelance", Kind.INCOME, "freelance freelancing business profit"),
-        GIFT("Gift & remittance", Kind.INCOME, "gift remittance"),
-        OTHER("Other", null, "");
+    record Category(String id, String label, Kind kind, Set<String> cues) {
+        static final int MAX_NAME = 48;
+        private static final String CUSTOM_PREFIX = "custom:";
+        static final Category FOOD = builtIn("FOOD", "Food & drink", Kind.EXPENSE, "food lunch dinner breakfast coffee tea momo khaja");
+        static final Category TRANSPORT = builtIn("TRANSPORT", "Transport", Kind.EXPENSE, "bus taxi cab pathao indrive petrol diesel fare");
+        static final Category GROCERIES = builtIn("GROCERIES", "Groceries", Kind.EXPENSE, "grocery groceries vegetable vegetables rice milk");
+        static final Category SHOPPING = builtIn("SHOPPING", "Shopping", Kind.EXPENSE, "shopping clothes shoes");
+        static final Category BILLS = builtIn("BILLS", "Home & bills", Kind.EXPENSE, "rent internet electricity water utility recharge");
+        static final Category HEALTH = builtIn("HEALTH", "Health", Kind.EXPENSE, "hospital doctor pharmacy medicine");
+        static final Category EDUCATION = builtIn("EDUCATION", "Education", Kind.EXPENSE, "school tuition course college");
+        static final Category SALARY = builtIn("SALARY", "Salary", Kind.INCOME, "salary wage");
+        static final Category BUSINESS = builtIn("BUSINESS", "Business & freelance", Kind.INCOME, "freelance freelancing business profit");
+        static final Category GIFT = builtIn("GIFT", "Gift & remittance", Kind.INCOME, "gift remittance");
+        static final Category OTHER = builtIn("OTHER", "Other", null, "");
+        private static final List<Category> BUILT_INS = List.of(FOOD, TRANSPORT, GROCERIES, SHOPPING, BILLS,
+            HEALTH, EDUCATION, SALARY, BUSINESS, GIFT, OTHER);
 
-        final String label;
-        final Kind kind;
-        final Set<String> cues;
-
-        Category(String label, Kind kind, String cues) {
-            this.label = label;
-            this.kind = kind;
-            this.cues = Set.copyOf(Arrays.asList(cues.split(" ")));
+        private static Category builtIn(String id, String label, Kind kind, String cues) {
+            return new Category(id, label, kind, Set.copyOf(Arrays.asList(cues.split(" "))));
         }
+
+        static List<Category> builtIns() { return BUILT_INS; }
+
+        static Category builtIn(String id) {
+            for (Category category : BUILT_INS) {
+                if (category.id.equals(id)) return category;
+            }
+            throw new IllegalArgumentException("Unknown built-in category");
+        }
+
+        static Category newCustom(String label, Kind kind) {
+            return custom(CUSTOM_PREFIX + UUID.randomUUID(), label, kind);
+        }
+
+        static Category custom(String id, String label, Kind kind) {
+            if (!id.startsWith(CUSTOM_PREFIX) || kind == null
+                || !id.equals(CUSTOM_PREFIX + UUID.fromString(id.substring(CUSTOM_PREFIX.length())))) {
+                throw new IllegalArgumentException("Invalid custom category");
+            }
+            if (label.chars().anyMatch(Character::isISOControl)) {
+                throw new IllegalArgumentException("Enter a single-line category name.");
+            }
+            String name = label.replaceAll("[\\p{Zs} ]+", " ").trim();
+            if (name.isEmpty() || name.length() > MAX_NAME) {
+                throw new IllegalArgumentException("Enter a category name of up to " + MAX_NAME + " characters.");
+            }
+            String key = nameKey(name);
+            for (Category option : BUILT_INS) {
+                if (option.appliesTo(kind) && nameKey(option.label).equals(key)) {
+                    throw new IllegalArgumentException("A category with this name already exists.");
+                }
+            }
+            return new Category(id, name, kind, Set.of());
+        }
+
+        static String nameKey(String label) {
+            return Normalizer.normalize(label, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);
+        }
+
+        boolean isCustom() { return id.startsWith(CUSTOM_PREFIX); }
+        boolean appliesTo(Kind type) { return kind == null || kind == type; }
     }
 
     record Draft(Long paisa, Kind kind, Category category) {}
@@ -252,7 +292,7 @@ final class TransactionParser {
         Category category = Category.OTHER;
         int best = 0;
         boolean tied = false;
-        for (Category candidate : Category.values()) {
+        for (Category candidate : Category.builtIns()) {
             if (kind != null && candidate.kind != kind) continue;
             int hits = (int) candidate.cues.stream().filter(text::contains).count();
             if (hits > best) {
@@ -290,7 +330,7 @@ final class TransactionParser {
                 best = score;
                 ambiguous = false;
             } else if (winner != null && score == best
-                && (preference.kind != winner.kind || preference.category != winner.category)) {
+                && (preference.kind != winner.kind || !preference.category.equals(winner.category))) {
                 ambiguous = true;
             }
         }

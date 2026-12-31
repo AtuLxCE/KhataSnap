@@ -5,7 +5,9 @@ import org.junit.Test;
 import java.util.List;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 
 public class TransactionParserTest {
     @Test public void recognizesEnglishExpense() {
@@ -49,6 +51,19 @@ public class TransactionParserTest {
         var result = TransactionParser.parse("I spent 300 rupees on Pathao", List.of(previous));
         assertEquals(Long.valueOf(30000), result.paisa());
         assertEquals(TransactionParser.Category.OTHER, result.category());
+    }
+
+    @Test public void feedbackCanReuseACustomCategoryForTheRightType() {
+        var expense = TransactionParser.Kind.EXPENSE;
+        var category = TransactionParser.Category.newCustom("  Pet   care  ", expense);
+        assertEquals("Pet care", category.label());
+        assertFalse(category.appliesTo(TransactionParser.Kind.INCOME));
+        assertThrows(IllegalArgumentException.class, () -> TransactionParser.Category.newCustom(" TRANSPORT ", expense));
+
+        var previous = new TransactionParser.Preference(TransactionParser.learningKey("I paid 120 for pet food"),
+            expense, category);
+        var result = TransactionParser.parse("I paid 300 for pet food", List.of(previous));
+        assertEquals(new TransactionParser.Draft(30000L, expense, category), result);
     }
 
     @Test public void spellingFeedbackChangesOnlyTheSelectedWord() {

@@ -87,11 +87,41 @@ public class SmartParserTest {
         assertEquals("Cash", suggestions.get(0).wallet());
     }
 
+    @Test public void prefillsAnExplicitPaymentDateEvenWhenTheModelDefaultsToToday() throws Exception {
+        var suggestion = SmartParser.decode("[[\"EXPENSE\",\"OTHER\",\"85\",\"today\",\"Shop purchase\",\"Cash\"]]", TODAY);
+        for (String date : List.of("2026-12-18", "2026/12/18", "18/12/2026", "12/18/2026", "१८/१२/२०२६",
+            "18th of December", "Dec. 18, 2026")) {
+            assertEquals(date, LocalDate.of(2026, 12, 18), SmartParser.groundMetadata(suggestion,
+                "I paid 85 cash on " + date, TODAY).get(0).date());
+        }
+        assertEquals(TODAY.minusDays(1), SmartParser.groundMetadata(suggestion,
+            "I paid 85 cash last night", TODAY).get(0).date());
+        assertEquals(TODAY.minusWeeks(2), SmartParser.groundMetadata(suggestion,
+            "I paid 85 cash two weeks ago", TODAY).get(0).date());
+        assertEquals(TODAY.minusDays(3), SmartParser.groundMetadata(suggestion,
+            "I paid 85 cash on Monday", TODAY).get(0).date());
+    }
+
+    @Test public void preservesThePaymentDateWhenOtherDatesAppearInTheDescription() throws Exception {
+        var payment = SmartParser.decode("[[\"EXPENSE\",\"BILLS\",\"85\",\"2026-12-18\",\"Water bill\",\"Cash\"]]", TODAY);
+        assertEquals(LocalDate.of(2026, 12, 18), SmartParser.groundMetadata(payment,
+            "My bill was issued on 15/12/2026 and I paid 85 cash on 18/12/2026", TODAY).get(0).date());
+        assertEquals(TODAY, SmartParser.groundMetadata(payment, "I paid 85 this morning", TODAY).get(0).date());
+
+        var separatePayments = SmartParser.decode("""
+            [["EXPENSE","FOOD","85","yesterday","Lunch","Cash"],
+             ["EXPENSE","TRANSPORT","120","today","Taxi","Cash"]]
+            """, TODAY);
+        assertEquals(List.of(TODAY.minusDays(1), TODAY), SmartParser.groundMetadata(separatePayments,
+            "I paid 85 for lunch yesterday and 120 for a taxi today", TODAY).stream()
+            .map(SmartParser.Suggestion::date).toList());
+    }
+
     private static List<String> signatures(String raw) throws Exception {
         List<String> result = new ArrayList<>();
         for (SmartParser.Suggestion suggestion : SmartParser.decode(raw, TODAY)) {
             var draft = suggestion.draft();
-            result.add(draft.kind() + " " + draft.category() + " " + suggestion.date() + " " + draft.paisa());
+            result.add(draft.kind() + " " + draft.category().id() + " " + suggestion.date() + " " + draft.paisa());
         }
         return result;
     }

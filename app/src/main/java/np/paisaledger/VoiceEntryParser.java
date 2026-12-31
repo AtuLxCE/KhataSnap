@@ -1,8 +1,12 @@
 package np.paisaledger;
 
+import java.time.DayOfWeek;
+import java.time.DateTimeException;
 import java.time.LocalDate;
 import java.time.Month;
+import java.time.MonthDay;
 import java.time.format.TextStyle;
+import java.time.temporal.TemporalAdjusters;
 import java.util.List;
 import java.util.Locale;
 import java.util.regex.Matcher;
@@ -14,9 +18,21 @@ final class VoiceEntryParser {
         "\\b(will|would|should|could|might|plan|planning|want|owe|budget|if|pretend|imagine|ignore|not|never|didn't|did not|haven't|tomorrow|next|how|what|why|when|can you)\\b");
     private static final Pattern FINANCIAL = Pattern.compile(
         "\\b(paid|spent|bought|purchased|received|earned|credited|transferred|sent|deposited|cost|fare|fares|salary|wage|income|expense|refund|remittance|invoice|payment)\\b");
-    private static final String MONTHS = "(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)";
-    private static final Pattern NAMED_DATE = Pattern.compile("(?i)\\b(?:([0-9]{1,2})(?:st|nd|rd|th)?\\s+(" + MONTHS
-        + ")|(" + MONTHS + ")\\s+([0-9]{1,2})(?:st|nd|rd|th)?)(?:,?\\s+([0-9]{4}))?\\b");
+    private static final String MONTHS = "(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)";
+    private static final Pattern ISO_DATE = Pattern.compile("[0-9]{4}(?:-[0-9]{2}-|/[0-9]{2}/)[0-9]{2}");
+    private static final Pattern NUMERIC_DATE = Pattern.compile("([0-9]{1,2})([/.-])([0-9]{1,2})\\2([0-9]{4})");
+    private static final String DAY_OF_MONTH = "([0-9]{1,2})(?:st|nd|rd|th)?";
+    private static final Pattern NAMED_DATE = Pattern.compile("(?:" + DAY_OF_MONTH + "\\s+(?:of\\s+)?(" + MONTHS
+        + ")|(" + MONTHS + ")\\.?\\s+" + DAY_OF_MONTH + ")(?:,?\\s+([0-9]{4}))?");
+    private static final List<String> DAY_COUNTS = List.of("zero", "one", "two", "three", "four", "five",
+        "six", "seven", "eight", "nine", "ten", "eleven", "twelve");
+    private static final Pattern AGO = Pattern.compile("(a|an|[0-9]{1,4}|" + String.join("|", DAY_COUNTS)
+        + ")\\s+(day|week|month)s?\\s+ago");
+    private static final Pattern WEEKDAY = Pattern.compile("(last|this|on)\\s+(monday|tuesday|wednesday|thursday|friday|saturday|sunday)");
+    private static final Pattern DATE_CUE = Pattern.compile(
+        "\\b(?:" + ISO_DATE + "|" + NUMERIC_DATE + "|" + NAMED_DATE + "|" + AGO + "|" + WEEKDAY
+            + "|day before yesterday|last night|yesterday|today|this morning|this afternoon|this evening"
+            + "|tomorrow|last week|last month)\\b");
 
     private VoiceEntryParser() {}
 
@@ -40,9 +56,7 @@ final class VoiceEntryParser {
     static SmartParser.Suggestion parse(String text, List<TransactionParser.Preference> preferences,
                                         LocalDate today, String defaultWallet) {
         if (!hasFinancialEvidence(text)) return null;
-        String amountText = text.replaceAll("\\b[0-9]{4}-[0-9]{2}-[0-9]{2}\\b", "")
-            .replaceAll("(?i)\\b([0-9]+|one|two|three|four|five|six|seven)\\s+(days?|weeks?|months?)\\s+ago\\b", "");
-        amountText = NAMED_DATE.matcher(amountText).replaceAll("");
+        String amountText = DATE_CUE.matcher(TransactionParser.normalizeDigits(text)).replaceAll(" ");
         var draft = TransactionParser.parse(amountText, preferences);
         if (draft.paisa() == null || draft.kind() == null) return null;
         LocalDate date;
@@ -57,35 +71,77 @@ final class VoiceEntryParser {
     }
 
     static LocalDate spokenDate(String text, LocalDate today) {
-        String lower = text.toLowerCase(Locale.ROOT);
-        Matcher iso = Pattern.compile("\\b[0-9]{4}-[0-9]{2}-[0-9]{2}\\b").matcher(lower);
-        if (iso.find()) return LocalDate.parse(iso.group());
-        Matcher named = NAMED_DATE.matcher(lower);
-        if (named.find()) {
-            String month = named.group(2) != null ? named.group(2) : named.group(3);
+        Matcher dates = DATE_CUE.matcher(TransactionParser.normalizeDigits(text));
+        return dates.find() ? resolveDate(dates.group(), today) : today;
+    }
+
+    static LocalDate unambiguousDate(String text, LocalDate today) {
+        Matcher dates = DATE_CUE.matcher(TransactionParser.normalizeDigits(text));
+        LocalDate result = null;
+        while (dates.find()) {
+            LocalDate candidate;
+            try {
+                candidate = resolveDate(dates.group(), today);
+            } catch (DateTimeException invalidDate) {
+                return null;
+            }
+            if (result != null && !result.equals(candidate)) return null;
+            result = candidate;
+        }
+        return result;
+    }
+
+    private static LocalDate resolveDate(String expression, LocalDate today) {
+        if (ISO_DATE.matcher(expression).matches()) return LocalDate.parse(expression.replace('/', '-'));
+        Matcher numeric = NUMERIC_DATE.matcher(expression);
+        if (numeric.matches()) {
+            int first = Integer.parseInt(numeric.group(1));
+            int middle = Integer.parseInt(numeric.group(3));
+            int year = Integer.parseInt(numeric.group(4));
+            return middle > 12 ? LocalDate.of(year, first, middle) : LocalDate.of(year, middle, first);
+        }
+        Matcher named = NAMED_DATE.matcher(expression);
+        if (named.matches()) {
+            String monthName = named.group(2) != null ? named.group(2) : named.group(3);
             int day = Integer.parseInt(named.group(1) != null ? named.group(1) : named.group(4));
-            for (Month candidate : Month.values()) {
-                if (candidate.getDisplayName(TextStyle.FULL, Locale.ENGLISH).toLowerCase(Locale.ROOT).startsWith(month)) {
-                    int year = named.group(5) != null ? Integer.parseInt(named.group(5)) : today.getYear();
-                    LocalDate result = LocalDate.of(year, candidate, day);
-                    return named.group(5) == null && result.isAfter(today) ? result.minusYears(1) : result;
+            for (Month month : Month.values()) {
+                if (month.getDisplayName(TextStyle.FULL, Locale.ENGLISH).toLowerCase(Locale.ROOT).startsWith(monthName)) {
+                    if (named.group(5) != null) return LocalDate.of(Integer.parseInt(named.group(5)), month, day);
+                    MonthDay annual = MonthDay.of(month, day);
+                    int year = today.getYear();
+                    if (annual.compareTo(MonthDay.from(today)) > 0) year--;
+                    while (!annual.isValidYear(year)) year--;
+                    return annual.atYear(year);
                 }
             }
         }
-        if (lower.contains("day before yesterday")) return today.minusDays(2);
-        if (lower.contains("yesterday")) return today.minusDays(1);
-        if (lower.contains("tomorrow")) return today.plusDays(1);
-        Matcher ago = Pattern.compile("\\b([0-9]+|one|two|three|four|five|six|seven) (days?|weeks?|months?) ago\\b").matcher(lower);
-        if (ago.find()) {
-            List<String> words = List.of("zero", "one", "two", "three", "four", "five", "six", "seven");
-            int count = words.contains(ago.group(1)) ? words.indexOf(ago.group(1)) : Integer.parseInt(ago.group(1));
-            return SmartParser.date("-" + count + ago.group(2).charAt(0), today);
+        Matcher ago = AGO.matcher(expression);
+        if (ago.matches()) {
+            String count = ago.group(1);
+            int words = DAY_COUNTS.indexOf(count);
+            int number = switch (count) {
+                case "a", "an" -> 1;
+                default -> words >= 0 ? words : Integer.parseInt(count);
+            };
+            return SmartParser.date("-" + number + ago.group(2).charAt(0), today);
         }
-        Matcher weekday = Pattern.compile("\\blast (monday|tuesday|wednesday|thursday|friday|saturday|sunday)\\b").matcher(lower);
-        if (weekday.find()) return SmartParser.date("last-" + weekday.group(1).substring(0, 3), today);
-        if (lower.contains("last week") || lower.contains("a week ago")) return today.minusWeeks(1);
-        if (lower.contains("last month")) return today.minusMonths(1);
-        return today;
+        Matcher weekday = WEEKDAY.matcher(expression);
+        if (weekday.matches()) {
+            DayOfWeek day = DayOfWeek.valueOf(weekday.group(2).toUpperCase(Locale.ROOT));
+            return switch (weekday.group(1)) {
+                case "last" -> today.with(TemporalAdjusters.previous(day));
+                case "this" -> today.with(day);
+                default -> today.with(TemporalAdjusters.previousOrSame(day));
+            };
+        }
+        return switch (expression) {
+            case "day before yesterday" -> today.minusDays(2);
+            case "last night", "yesterday" -> today.minusDays(1);
+            case "tomorrow" -> today.plusDays(1);
+            case "last week" -> today.minusWeeks(1);
+            case "last month" -> today.minusMonths(1);
+            default -> today;
+        };
     }
 
     static String wallet(String text, String fallback) {
@@ -106,6 +162,6 @@ final class VoiceEntryParser {
             }
         }
         return category == TransactionParser.Category.OTHER
-            ? (kind == TransactionParser.Kind.INCOME ? "Payment received" : "Payment") : category.label;
+            ? (kind == TransactionParser.Kind.INCOME ? "Payment received" : "Payment") : category.label();
     }
 }
