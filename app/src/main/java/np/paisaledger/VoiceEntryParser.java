@@ -21,14 +21,20 @@ final class VoiceEntryParser {
     private VoiceEntryParser() {}
 
     static boolean hasFinancialEvidence(String text) {
+        return hasFinancialEvidence(text, null);
+    }
+
+    static boolean hasFinancialEvidence(String text, Pattern additionalCues) {
         String normalized = TransactionParser.normalizeDigits(text);
         if (normalized.isBlank() || normalized.contains("?") || NOT_TRANSACTION.matcher(normalized).find()) return false;
         if (normalized.matches(".*\\b(usd|dollars?|eur|euros?|gbp|pounds?)\\b.*")) return false;
+        if (additionalCues != null && additionalCues.matcher(normalized).find()
+            && TransactionParser.containsNumber(normalized)) return true;
         var draft = TransactionParser.parse(text, List.of());
         boolean shorthand = draft.category() != TransactionParser.Category.OTHER
             && normalized.matches(".*\\b(npr|rs|rupees?|paisa)\\b.*");
         boolean amountEvidence = draft.paisa() != null || normalized.matches(".*[0-9].*");
-        return amountEvidence && (FINANCIAL.matcher(normalized).find() || shorthand);
+        return amountEvidence && (shorthand || FINANCIAL.matcher(normalized).find());
     }
 
     static SmartParser.Suggestion parse(String text, List<TransactionParser.Preference> preferences,

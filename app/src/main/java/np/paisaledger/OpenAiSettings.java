@@ -17,6 +17,8 @@ import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
 
 final class OpenAiSettings {
+    enum Status { UNTESTED, CONNECTED, FAILED }
+
     private static final String ALIAS = "khatasnap-openai-api-key";
     private final SharedPreferences prefs;
 
@@ -27,6 +29,7 @@ final class OpenAiSettings {
     String url() { return prefs.getString("endpoint", ""); }
     String model() { return prefs.getString("model", ""); }
     boolean hasKey() { return prefs.contains("key"); }
+    Status status() { return Status.valueOf(prefs.getString("status", Status.UNTESTED.name())); }
 
     String apiKey() throws GeneralSecurityException, IOException {
         if (!hasKey()) return "";
@@ -35,8 +38,9 @@ final class OpenAiSettings {
         return new String(cipher.doFinal(decode(prefs.getString("key", ""))), StandardCharsets.UTF_8);
     }
 
-    void save(String url, String model, String replacement) throws GeneralSecurityException, IOException {
-        SharedPreferences.Editor edit = prefs.edit().putString("endpoint", url).putString("model", model);
+    void save(String url, String model, String replacement, Status status) throws GeneralSecurityException, IOException {
+        SharedPreferences.Editor edit = prefs.edit().putString("endpoint", url).putString("model", model)
+            .putString("status", status.name());
         if (!replacement.isEmpty()) {
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
             cipher.init(Cipher.ENCRYPT_MODE, key(true));
@@ -44,6 +48,10 @@ final class OpenAiSettings {
             edit.putString("key", encode(cipher.doFinal(replacement.getBytes(StandardCharsets.UTF_8))));
         }
         if (!edit.commit()) throw new IOException("Could not save the connection.");
+    }
+
+    void recordTest(Status status) {
+        prefs.edit().putString("status", status.name()).apply();
     }
 
     void clear() throws IOException {

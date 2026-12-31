@@ -52,13 +52,30 @@ public class TransactionParserTest {
     }
 
     @Test public void spellingFeedbackChangesOnlyTheSelectedWord() {
-        var correction = TransactionParser.wordCorrection("Lons cost 250", "Lunch cost 250");
-        assertEquals(new TransactionParser.WordCorrection("lons", "lunch"), correction);
-        assertEquals("300 lunch, paid",
-            TransactionParser.correctTranscript("300 Lons, paid", java.util.Map.of("lons", "lunch")));
-        assertNull(TransactionParser.wordCorrection("50 rupees", "100 rupees"));
-        assertNull(TransactionParser.wordCorrection("fifty rupees", "hundred rupees"));
-        assertNull(TransactionParser.wordCorrection("Lons taxi", "Lunch local"));
+        String heard = "I paid Sria 250 for a tire";
+        String withTyre = "I paid Sria 250 for a tyre";
+        var tyre = TransactionParser.wordCorrection(heard, heard, withTyre);
+        var shreeya = TransactionParser.wordCorrection(heard, withTyre, "I paid Shreeya 250 for a tyre");
+        assertEquals(new TransactionParser.WordCorrection("tire", "tyre"), tyre);
+        assertEquals(new TransactionParser.WordCorrection("sria", "Shreeya"), shreeya);
+        var corrections = java.util.Map.of(tyre.heard(), tyre.corrected(), shreeya.heard(), shreeya.corrected());
+        assertEquals("I paid Shreeya 300 for a tyre, not tires.",
+            TransactionParser.correctTranscript("I paid SRIA 300 for a TIRE, not tires.", corrections));
+        assertEquals("Shreeya paid for the tyre.",
+            TransactionParser.correctTranscript("Sria paid for the tire.", corrections));
+        assertNull(TransactionParser.wordCorrection(heard, withTyre, withTyre));
+        assertNull(TransactionParser.wordCorrection(heard, heard, "I paid Sria 300 for a tire"));
+        assertNull(TransactionParser.wordCorrection("fifty rupees", "fifty rupees", "hundred rupees"));
+        assertNull(TransactionParser.wordCorrection(heard, heard, "I paid Shreeya 250 for a tyre"));
+    }
+
+    @Test public void revisingSpellingFeedbackUpdatesTheOriginalMisheardWord() {
+        String heard = "Paid Sria २५०";
+        String displayed = TransactionParser.correctTranscript(heard, java.util.Map.of("sria", "shreeya"));
+        var updated = TransactionParser.wordCorrection(heard, displayed, "Paid Shreeya २५०");
+        assertEquals(new TransactionParser.WordCorrection("sria", "Shreeya"), updated);
+        assertEquals("Paid Shreeya ३००",
+            TransactionParser.correctTranscript("Paid Sria ३००", java.util.Map.of(updated.heard(), updated.corrected())));
     }
 
     @Test public void parsesPaisaExactlyAndRejectsInvalidManualValues() {

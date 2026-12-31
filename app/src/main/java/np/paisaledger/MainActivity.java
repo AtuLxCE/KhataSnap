@@ -26,9 +26,11 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.text.Editable;
 import android.text.InputFilter;
 import android.text.InputType;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.text.SpannableString;
 import android.text.Spanned;
 import android.text.style.ForegroundColorSpan;
@@ -59,6 +61,8 @@ import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 
+import org.json.JSONException;
+
 import java.io.File;
 import java.io.IOException;
 import java.net.SocketTimeoutException;
@@ -75,6 +79,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -87,6 +92,9 @@ public final class MainActivity extends Activity {
     private static final int UPDATE_SOURCE_REQUEST = 12;
     private static final int UPDATE_ALERTS_REQUEST = 13;
     private static final int SMART_IMAGE_REQUEST = 14;
+    private static final int EXPORT_BACKUP_REQUEST = 15;
+    private static final int IMPORT_BACKUP_REQUEST = 16;
+    private static final ExecutorService BACKUP_WORK = Executors.newSingleThreadExecutor();
     private static final ZoneId NEPAL = ZoneId.of("Asia/Kathmandu");
     private static final DateTimeFormatter MONTH = DateTimeFormatter.ofPattern("MMMM yyyy", Locale.ENGLISH);
     private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("dd MMM yyyy", Locale.ENGLISH);
@@ -124,6 +132,9 @@ public final class MainActivity extends Activity {
     private ValueAnimator pageMotion;
     private Dialog qrDialog;
     private Dialog settingsDialog;
+    private AlertDialog backupProgress;
+    private BackupOperation backupOperation;
+    private record BackupOperation(boolean export, CompletableFuture<Boolean> done) {}
     private Dialog smartDialog;
     private final int[] tabOffsets = new int[Tab.values().length];
     private GlassTabs glassTabs;
@@ -171,6 +182,7 @@ public final class MainActivity extends Activity {
         }
         if (settingsOpen) registerSettingsBack();
         render();
+        if (getLastNonConfigurationInstance() instanceof BackupOperation operation) showBackupProgress(operation);
         if (dictationReady) voice.warmUp();
         if (state == null) {
             handleShare(getIntent());
@@ -206,6 +218,10 @@ public final class MainActivity extends Activity {
         state.putLong("selectedQrId", selectedQrId);
     }
 
+    @Override public Object onRetainNonConfigurationInstance() {
+        return backupOperation;
+    }
+
     @Override protected void onStart() {
         super.onStart();
         foreground = true;
@@ -225,6 +241,7 @@ public final class MainActivity extends Activity {
         if (pageMotion != null) pageMotion.cancel();
         if (qrDialog != null) qrDialog.dismiss();
         if (settingsDialog != null) settingsDialog.dismiss();
+        if (backupProgress != null) backupProgress.dismiss();
         if (voice != null) voice.close();
         cancelConnectionTest();
         openAiWork.shutdownNow();
@@ -392,7 +409,7 @@ public final class MainActivity extends Activity {
             return;
         }
 
-        LinearLayout manual = action("Add entry", "plus", colors.ink(), colors.page(), () -> entryEditor(null, null));
+        LinearLayout manual = action("Add entry", "plus", colors.ink(), colors.page(), () -> entryEditor(null));
         manual.setMinimumHeight(dp(56));
         place(content, manual, 24);
 
@@ -447,7 +464,7 @@ public final class MainActivity extends Activity {
     }
 
     private void activity() {
-        screenTitle("Activity", "Add entry", () -> entryEditor(null, null), true);
+        screenTitle("Activity", "Add entry", () -> entryEditor(null), true);
         LinearLayout controls = row();
         LinearLayout results = column();
         ActivityFilters filters = new ActivityFilters(this, colors, strongFont, activityFilter, filter -> {
@@ -547,7 +564,7 @@ public final class MainActivity extends Activity {
         value.setContentDescription(figuresVisible
             ? (income ? "Income " : "Expense ") + currency(entry.paisa()) : "Transaction amount hidden");
         card.addView(value);
-        card.setOnClickListener(v -> entryEditor(entry, null));
+        card.setOnClickListener(v -> entryEditor(entry));
         return card;
     }
 
@@ -745,12 +762,13 @@ public final class MainActivity extends Activity {
                 if (foreground) {
                     render();
                     String corrected = TransactionParser.correctTranscript(transcript, store.corrections());
-                    if (smart) parseSmartEntry(corrected, true);
+                    if (smart) parseSmartEntry(corrected, transcript, null);
                     else {
                         SmartParser.Suggestion suggestion = VoiceEntryParser.parse(corrected, store.preferences(),
                             LocalDate.now(NEPAL), defaultWallet());
-                        if (suggestion == null) noVoiceEntry();
-                        else entryEditor(null, corrected, suggestion, corrected, true, null);
+                        if (suggestion == null) {
+                            noVoiceEntry(() -> entryEditor(null, transcript, null, corrected, true, null));
+                        } else entryEditor(null, transcript, suggestion, corrected, true, null);
                     }
                 } else {
                     voiceStatus = "Recording ended.";
@@ -774,18 +792,20 @@ public final class MainActivity extends Activity {
         else toast("Voice entry needs microphone access.");
     }
 
-    private void entryEditor(LedgerStore.Entry existing, String transcript) {
-        entryEditor(existing, transcript, null, null, false, null);
+    private void entryEditor(LedgerStore.Entry existing) {
+        entryEditor(existing, null, null, null, false, null);
     }
 
     private String defaultWallet() {
         return getSharedPreferences("entry_defaults", MODE_PRIVATE).getString("wallet", "Cash");
     }
 
-    private void noVoiceEntry() {
-        new AlertDialog.Builder(this).setTitle("No transaction found")
+    private void noVoiceEntry(Runnable onEdit) {
+        AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle("No transaction found")
             .setMessage("Say one completed transaction with an amount, such as “I paid 250 rupees for lunch.”")
-            .setPositiveButton("Close", null).show();
+            .setNegativeButton("Close", null);
+        if (onEdit != null) dialog.setPositiveButton("Edit transcript", (view, button) -> onEdit.run());
+        dialog.show();
     }
 
     private void smartEntry() {
@@ -844,7 +864,7 @@ public final class MainActivity extends Activity {
                 return;
             }
             dialog.dismiss();
-            parseSmartEntry(description, false);
+            parseSmartEntry(description, null, null);
         });
     }
 
@@ -881,7 +901,7 @@ public final class MainActivity extends Activity {
                 add(body, "Review sends this image to your configured endpoint.", 14, colors.muted(), false, 8);
                 place(body, action("Review", null, colors.ink(), colors.page(), () -> {
                     dialog.dismiss();
-                    parseSmartEntry(null, false, image.jpeg());
+                    parseSmartEntry(null, null, image.jpeg());
                 }), 16);
                 place(body, action("Cancel", null, colors.surface(), colors.ink(), dialog::dismiss), 8);
                 showSettingsPanel(dialog, null);
@@ -889,11 +909,7 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private void parseSmartEntry(String description, boolean fromVoice) {
-        parseSmartEntry(description, fromVoice, null);
-    }
-
-    private void parseSmartEntry(String description, boolean fromVoice, byte[] image) {
+    private void parseSmartEntry(String description, String heard, byte[] image) {
         if (smartRequest != null) return;
         if (!openAiSettings.hasKey()) {
             settings();
@@ -914,7 +930,7 @@ public final class MainActivity extends Activity {
             List<SmartParser.Suggestion> result = List.of();
             String error = null;
             try {
-                if (image != null || VoiceEntryParser.hasFinancialEvidence(description)) {
+                if (image != null || SmartParser.hasFinancialEvidence(description)) {
                     var endpoint = OpenAiClient.Endpoint.parse(openAiSettings.url());
                     String instructions = image == null ? SmartParser.instructions(description, today)
                         : SmartParser.imageInstructions(today);
@@ -943,9 +959,9 @@ public final class MainActivity extends Activity {
                             : "Choose an image that shows a completed NPR payment.")
                         .setNegativeButton("Close", null)
                         .setPositiveButton("Enter manually", (dialog, button) ->
-                            entryEditor(null, fromVoice ? description : null, null, description, false, null))
+                            entryEditor(null, heard, null, description, false, null))
                         .show();
-                } else reviewSmartEntries(description, suggestions, 0, fromVoice);
+                } else reviewSmartEntries(description, suggestions, 0, heard);
             });
         });
     }
@@ -959,19 +975,18 @@ public final class MainActivity extends Activity {
     }
 
     private void reviewSmartEntries(String description, List<SmartParser.Suggestion> entries, int index,
-                                    boolean fromVoice) {
+                                    String heard) {
         if (index == entries.size()) return;
-        entryEditor(null, fromVoice && index == 0 ? description : null, entries.get(index), description, false,
-            () -> reviewSmartEntries(description, entries, index + 1, fromVoice));
+        entryEditor(null, index == 0 ? heard : null, entries.get(index), description, false,
+            () -> reviewSmartEntries(description, entries, index + 1, heard));
     }
 
-    private void entryEditor(LedgerStore.Entry existing, String transcript, SmartParser.Suggestion smart,
+    private void entryEditor(LedgerStore.Entry existing, String heard, SmartParser.Suggestion smart,
                              String description, boolean learnCategories, Runnable onSaved) {
-        boolean fromVoice = transcript != null;
+        boolean fromVoice = heard != null;
         boolean editing = existing != null;
         List<TransactionParser.Preference> preferences = learnCategories ? store.preferences() : List.of();
         TransactionParser.Draft parsed = smart != null ? smart.draft()
-            : learnCategories ? TransactionParser.parse(transcript, preferences)
             : editing ? new TransactionParser.Draft(existing.paisa(), existing.kind(), existing.category())
             : new TransactionParser.Draft(null, Kind.EXPENSE, Category.OTHER);
 
@@ -1026,18 +1041,30 @@ public final class MainActivity extends Activity {
         CheckBox learn = new CheckBox(this);
         CheckBox learnWord = new CheckBox(this);
         learnWord.setText(R.string.remember_word);
-        EditText transcriptField = field("Correct any misheard words here", transcript == null ? "" : transcript,
+        EditText transcriptField = field("Correct any misheard words here", description == null ? "" : description,
             InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE, 500);
         if (description != null || fromVoice) {
             add(form, fromVoice ? "Transcript" : "Original description", 13, colors.ink(), true, 8);
-            if (!fromVoice) transcriptField.setText(description);
             form.addView(transcriptField);
+        }
+        if (fromVoice) {
+            learnWord.setChecked(true);
+            learnWord.setVisibility(View.GONE);
+            place(form, learnWord, 0);
+            transcriptField.addTextChangedListener(new android.text.TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
+                @Override public void onTextChanged(CharSequence text, int start, int before, int count) {
+                    boolean eligible = TransactionParser.wordCorrection(heard, description, text.toString()) != null;
+                    learnWord.setVisibility(eligible ? View.VISIBLE : View.GONE);
+                }
+                @Override public void afterTextChanged(android.text.Editable text) {}
+            });
         }
         if (learnCategories) {
             place(form, action("Recheck transcript", null, colors.tint(), colors.accent(), () -> {
                 String revised = transcriptField.getText().toString();
                 SmartParser.Suggestion checked = VoiceEntryParser.parse(revised, preferences, LocalDate.now(NEPAL), wallet.getText().toString());
-                if (checked == null) { noVoiceEntry(); return; }
+                if (checked == null) { noVoiceEntry(null); return; }
                 TransactionParser.Draft updated = checked.draft();
                 amount.setText(updated.paisa() == null ? "" : decimal(updated.paisa()));
                 selectKind(kinds, expenseChoice, incomeChoice, updated.kind());
@@ -1050,19 +1077,6 @@ public final class MainActivity extends Activity {
             learn.setText(R.string.remember_suggestions);
             learn.setChecked(true);
             place(form, learn, 5);
-        }
-        if (fromVoice) {
-            learnWord.setVisibility(View.GONE);
-            place(form, learnWord, 0);
-            transcriptField.addTextChangedListener(new android.text.TextWatcher() {
-                @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
-                @Override public void onTextChanged(CharSequence text, int start, int before, int count) {
-                    learnWord.setChecked(false);
-                    boolean eligible = TransactionParser.wordCorrection(transcript, text.toString()) != null;
-                    learnWord.setVisibility(eligible ? View.VISIBLE : View.GONE);
-                }
-                @Override public void afterTextChanged(android.text.Editable text) {}
-            });
         }
 
         ScrollView scroll = new ScrollView(this);
@@ -1097,10 +1111,10 @@ public final class MainActivity extends Activity {
             String key = "";
             if (learnCategories && learn.isChecked()
                 && (parsed.kind() != selectedKind || parsed.category() != selectedCategory)) {
-                key = TransactionParser.learningKey(transcript);
+                key = TransactionParser.learningKey(description);
             }
             TransactionParser.WordCorrection correction = fromVoice && learnWord.isChecked()
-                ? TransactionParser.wordCorrection(transcript, transcriptField.getText().toString()) : null;
+                ? TransactionParser.wordCorrection(heard, description, transcriptField.getText().toString()) : null;
             String paymentSource = wallet.getText().toString().trim();
             if (paymentSource.isEmpty()) { wallet.setError("Enter a wallet, app, bank, or Cash."); return; }
             try {
@@ -1205,11 +1219,16 @@ public final class MainActivity extends Activity {
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         body.requestFocus();
 
-        addConnectionForm(body);
-        rule(body, 24);
+        OpenAiSettings.Status connection = openAiSettings.status();
+        place(body, settingsItem("OpenAI connection", connectionSummary(),
+            connection == OpenAiSettings.Status.CONNECTED ? "check" : "settings",
+            connectionColor(connection), () -> new ConnectionEditor().show()), 0);
+        place(body, settingsItem("Backup & restore", "Export or import your ledger data",
+            "download", this::backupSettings), 8);
+        rule(body, 16);
         String theme = appearance.label;
         if (appearance == Appearance.SYSTEM) theme += " · currently " + (colors.isDark() ? "Dark" : "Light");
-        place(body, settingsItem("Theme", theme, "theme", this::themeSettings), 16);
+        place(body, settingsItem("Theme", theme, "theme", this::themeSettings), 12);
         place(body, settingsItem("Dictation", "Manage offline speech recognition", "down", this::modelSettings), 8);
         place(body, settingsItem("Voice feedback", "Review or clear learned corrections", "mic", this::voiceFeedback), 8);
         if (!BuildConfig.DEBUG) {
@@ -1218,118 +1237,284 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void addConnectionForm(LinearLayout body) {
-        TextView heading = add(body, "OpenAI connection", 20, colors.ink(), true, 8);
-        ViewCompat.setAccessibilityHeading(heading, true);
-        add(body, "Smart entry sends your description, transcript, or selected image to this endpoint.", 14, colors.muted(), false, 6);
-        EditText endpoint = connectionField(body, "Endpoint", "https://resource.openai.azure.com/openai/v1",
-            openAiSettings.url(), InputType.TYPE_TEXT_VARIATION_URI, 2048);
-        EditText model = connectionField(body, "Model or deployment name", "e.g. your Foundry deployment name",
-            openAiSettings.model(), InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS, 160);
-        EditText key = connectionField(body, "API key", openAiSettings.hasKey() ? "Saved key · enter to replace" : "Enter your API key",
-            "", InputType.TYPE_TEXT_VARIATION_PASSWORD, 4096);
-        key.setTransformationMethod(android.text.method.PasswordTransformationMethod.getInstance());
-        key.setSaveEnabled(false);
-        key.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
-        TextView status = text("", 14, colors.muted(), false);
-        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+    private String connectionSummary() {
+        if (!openAiSettings.hasKey()) return "Set up a model for Smart entry";
+        String model = openAiSettings.model();
+        String status = switch (openAiSettings.status()) {
+            case CONNECTED -> "Connected";
+            case FAILED -> "Test failed";
+            case UNTESTED -> "Ready to test";
+        };
+        return model.isEmpty() ? status : status + " · " + model;
+    }
 
-        LinearLayout buttons = row();
-        LinearLayout test = action("Test connection", null, colors.surface(), colors.ink(),
-            () -> submitConnection(endpoint, model, key, status, true));
-        buttons.addView(test, new LinearLayout.LayoutParams(0, -2, 1));
-        LinearLayout.LayoutParams saveParams = new LinearLayout.LayoutParams(0, -2, 1);
-        saveParams.leftMargin = dp(8);
-        buttons.addView(action("Save", null, colors.ink(), colors.page(),
-            () -> submitConnection(endpoint, model, key, status, false)), saveParams);
-        place(body, buttons, 12);
-        place(body, status, 6);
-        if (openAiSettings.hasKey()) {
-            place(body, action("Clear connection", null, colors.surface(), colors.expense(), () ->
-                new AlertDialog.Builder(this).setTitle("Clear saved connection?")
-                    .setNegativeButton("Cancel", null).setPositiveButton("Clear", (dialog, which) -> {
-                        try {
-                            openAiSettings.clear();
-                            cancelConnectionTest();
-                            render();
-                        } catch (IOException error) {
-                            status.setText("Couldn’t clear the connection. Try again.");
-                        }
-                    }).show()), 6);
+    private int connectionColor(OpenAiSettings.Status status) {
+        return switch (status) {
+            case CONNECTED -> colors.accent();
+            case FAILED -> colors.expense();
+            case UNTESTED -> colors.muted();
+        };
+    }
+
+    private void backupSettings() {
+        Dialog dialog = new Dialog(this);
+        LinearLayout body = settingsPanel(dialog, "Backup & restore");
+        add(body, "Backups include transactions, saved QR codes, and learned voice suggestions.",
+            14, colors.muted(), false, 6);
+        place(body, settingsItem("Export backup", "Save a copy to a location you choose", "download", () ->
+            pickBackupFile(true)), 16);
+        place(body, settingsItem("Import backup", "Replace ledger data from a backup file", "up", () ->
+            pickBackupFile(false)), 8);
+        showSettingsPanel(dialog, null);
+    }
+
+    private void pickBackupFile(boolean export) {
+        Intent picker = new Intent(export ? Intent.ACTION_CREATE_DOCUMENT : Intent.ACTION_OPEN_DOCUMENT);
+        picker.addCategory(Intent.CATEGORY_OPENABLE);
+        picker.setType(export ? "application/zip" : "*/*");
+        if (export) picker.putExtra(Intent.EXTRA_TITLE, "KhataSnap-" + LocalDate.now(NEPAL) + ".zip");
+        try {
+            startActivityForResult(picker, export ? EXPORT_BACKUP_REQUEST : IMPORT_BACKUP_REQUEST);
+        } catch (ActivityNotFoundException error) {
+            toast("No file picker is available on this device.");
+        }
+    }
+
+    private void confirmBackupRestore(Uri file) {
+        new AlertDialog.Builder(this).setTitle("Restore this backup?")
+            .setMessage("This replaces your current transactions, saved QR codes, and learned voice suggestions.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Restore", (dialog, button) -> runBackup(file, false))
+            .show();
+    }
+
+    private void runBackup(Uri file, boolean export) {
+        if (backupOperation != null) return;
+        var context = getApplicationContext();
+        CompletableFuture<Boolean> done = CompletableFuture.supplyAsync(() -> {
+            try {
+                if (export) LedgerBackup.exportTo(context, file);
+                else LedgerBackup.restoreFrom(context, file);
+                return true;
+            } catch (IOException | JSONException | RuntimeException error) {
+                return false;
+            }
+        }, BACKUP_WORK);
+        showBackupProgress(new BackupOperation(export, done));
+    }
+
+    private void showBackupProgress(BackupOperation operation) {
+        backupOperation = operation;
+        boolean export = operation.export();
+        ProgressBar spinner = new ProgressBar(this);
+        FrameLayout progress = new FrameLayout(this);
+        progress.setPadding(0, dp(16), 0, dp(20));
+        progress.addView(spinner, new FrameLayout.LayoutParams(dp(32), dp(32), Gravity.CENTER));
+        backupProgress = new AlertDialog.Builder(this).setTitle(export ? "Exporting backup…" : "Restoring backup…")
+            .setView(progress).setCancelable(false).show();
+        operation.done().whenComplete((result, error) -> runOnUiThread(() -> {
+            if (isDestroyed() || isFinishing()) return;
+            backupProgress.dismiss();
+            backupProgress = null;
+            backupOperation = null;
+            boolean finished = Boolean.TRUE.equals(result);
+            if (finished && !export) {
+                selectedQrId = 0;
+                render();
+            }
+            if (export) toast(finished ? "Backup exported" : "Couldn’t export the backup.");
+            else toast(finished ? "Backup restored" : "Couldn’t restore this KhataSnap backup.");
+        }));
+    }
+
+    private record ConnectionInput(String url, String model, String replacement) {}
+
+    private final class ConnectionEditor {
+        private final Dialog dialog = new Dialog(MainActivity.this);
+        private final EditText address;
+        private final EditText model;
+        private final EditText key;
+        private final TextView status;
+        private final LinearLayout save;
+        private ConnectionInput testing;
+        private ConnectionInput tested;
+        private OpenAiSettings.Status result;
+        private String message;
+
+        ConnectionEditor() {
+            LinearLayout body = settingsPanel(dialog, "OpenAI connection");
+            add(body, "Smart entry sends your text or selected image to this endpoint.",
+                13, colors.muted(), false, 4);
+            address = connectionField(body, "Endpoint", "HTTPS Chat Completions URL",
+                openAiSettings.url(), InputType.TYPE_TEXT_VARIATION_URI, 2048);
+            model = connectionField(body, "Model or deployment", "Model name",
+                openAiSettings.model(), InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS, 160);
+            key = connectionField(body, "API key", openAiSettings.hasKey() ? "Saved key · enter to replace" : "API key",
+                "", InputType.TYPE_TEXT_VARIATION_PASSWORD, 4096);
+            key.setTransformationMethod(android.text.method.PasswordTransformationMethod.getInstance());
+            key.setSaveEnabled(false);
+            key.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+
+            status = add(body, "", 13, colors.muted(), true, 10);
+            status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            LinearLayout buttons = row();
+            buttons.addView(action("Test", null, colors.surface(), colors.ink(), () -> submit(true)),
+                new LinearLayout.LayoutParams(0, -2, 1));
+            LinearLayout.LayoutParams saveParams = new LinearLayout.LayoutParams(0, -2, 1);
+            saveParams.leftMargin = dp(8);
+            save = action("Save", null, colors.ink(), colors.page(), () -> submit(false));
+            buttons.addView(save, saveParams);
+            place(body, buttons, 8);
+            if (openAiSettings.hasKey()) {
+                place(body, action("Clear connection", null, colors.page(), colors.expense(), this::clear), 4);
+            }
+            TextWatcher watcher = new TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
+                @Override public void onTextChanged(CharSequence text, int start, int before, int count) {}
+                @Override public void afterTextChanged(Editable text) { updateStatus(); }
+            };
+            for (EditText field : List.of(address, model, key)) field.addTextChangedListener(watcher);
+            body.setFocusableInTouchMode(true);
+            body.requestFocus();
+            dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
+                | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+            updateStatus();
+        }
+
+        void show() {
+            showSettingsPanel(dialog, MainActivity.this::cancelConnectionTest);
+        }
+
+        private ConnectionInput input() {
+            return new ConnectionInput(address.getText().toString().trim(), model.getText().toString().trim(),
+                key.getText().toString().trim());
+        }
+
+        private boolean isActive(ConnectionInput input) {
+            return openAiSettings.hasKey() && input.replacement().isEmpty()
+                && input.url().equals(openAiSettings.url()) && input.model().equals(openAiSettings.model());
+        }
+
+        private void updateStatus() {
+            ConnectionInput current = input();
+            boolean active = isActive(current);
+            OpenAiSettings.Status state = active ? openAiSettings.status() : OpenAiSettings.Status.UNTESTED;
+            String label = active ? switch (state) {
+                case CONNECTED -> "Connected";
+                case FAILED -> "Last connection test failed";
+                case UNTESTED -> "Saved · ready to test";
+            } : "Test your model before saving";
+            if (current.equals(testing)) {
+                label = state == OpenAiSettings.Status.CONNECTED ? "Connected · testing again…" : "Testing connection…";
+            } else if (current.equals(tested)) {
+                state = result;
+                label = message;
+            }
+            status.setTextColor(connectionColor(state));
+            status.setText(label);
+            save.setEnabled(testing == null);
+            save.setAlpha(save.isEnabled() ? 1f : 0.5f);
+            if (dialog.isShowing()) sizeSettingsPanel(dialog);
+        }
+
+        private void clear() {
+            new AlertDialog.Builder(MainActivity.this).setTitle("Clear saved connection?")
+                .setNegativeButton("Cancel", null).setPositiveButton("Clear", (confirmation, which) -> {
+                    try {
+                        openAiSettings.clear();
+                        cancelConnectionTest();
+                        dialog.dismiss();
+                        render();
+                    } catch (IOException error) {
+                        toast("Couldn’t clear the connection. Try again.");
+                    }
+                }).show();
+        }
+
+        private void submit(boolean test) {
+            ConnectionInput input = input();
+            OpenAiClient.Endpoint endpoint;
+            try {
+                endpoint = OpenAiClient.Endpoint.parse(input.url());
+            } catch (IllegalArgumentException error) {
+                address.requestFocus();
+                address.setError("Enter a valid HTTPS Chat Completions endpoint.");
+                return;
+            }
+            if (!endpoint.deploymentInPath() && input.model().isEmpty()) {
+                model.requestFocus();
+                model.setError("Enter your model or Foundry deployment name.");
+                return;
+            }
+            if (input.replacement().isEmpty() && (!openAiSettings.hasKey()
+                    || !endpoint.sameOrigin(OpenAiClient.Endpoint.parse(openAiSettings.url())))) {
+                key.requestFocus();
+                key.setError("Enter an API key for this endpoint.");
+                return;
+            }
+            if (!input.replacement().chars().allMatch(ch -> ch > 32 && ch < 127)) {
+                key.requestFocus();
+                key.setError("Enter an API key without whitespace.");
+                return;
+            }
+
+            cancelConnectionTest();
+            testing = null;
+            if (!test) {
+                try {
+                    if (input.replacement().isEmpty()) openAiSettings.apiKey();
+                    OpenAiSettings.Status state = input.equals(tested) ? result
+                        : isActive(input) ? openAiSettings.status() : OpenAiSettings.Status.UNTESTED;
+                    openAiSettings.save(input.url(), input.model(), input.replacement(), state);
+                    dialog.dismiss();
+                    render();
+                    toast("Connection saved");
+                } catch (IOException | GeneralSecurityException error) {
+                    key.setError("Couldn’t save the connection. Re-enter your API key.");
+                    updateStatus();
+                }
+                return;
+            }
+
+            OpenAiClient.Request request = new OpenAiClient.Request();
+            testRequest = request;
+            testing = input;
+            updateStatus();
+            openAiWork.execute(() -> {
+                String failure = null;
+                try {
+                    String apiKey = input.replacement().isEmpty() ? openAiSettings.apiKey() : input.replacement();
+                    request.complete(endpoint, input.model(), apiKey, "Reply with OK.", "Connection test.");
+                } catch (Exception error) {
+                    failure = connectionError(error);
+                }
+                String errorMessage = failure;
+                runOnUiThread(() -> {
+                    if (testRequest != request || isDestroyed() || !dialog.isShowing()) return;
+                    testRequest = null;
+                    testing = null;
+                    tested = input;
+                    result = errorMessage == null ? OpenAiSettings.Status.CONNECTED : OpenAiSettings.Status.FAILED;
+                    boolean active = isActive(input);
+                    message = errorMessage == null ? (active ? "Connected" : "Test passed · save to activate") : errorMessage;
+                    if (active) {
+                        openAiSettings.recordTest(result);
+                        render();
+                    }
+                    updateStatus();
+                });
+            });
         }
     }
 
     private EditText connectionField(LinearLayout parent, String label, String hint, String value, int flags, int maxLength) {
-        TextView caption = add(parent, label, 14, colors.ink(), true, 12);
+        TextView caption = add(parent, label, 13, colors.ink(), true, 8);
         EditText input = field(hint, value, InputType.TYPE_CLASS_TEXT | flags, maxLength);
         input.setSingleLine(true);
         input.setId(View.generateViewId());
         caption.setLabelFor(input.getId());
         place(parent, input, 0);
         return input;
-    }
-
-    private void submitConnection(EditText address, EditText model, EditText key, TextView status, boolean test) {
-        String url = address.getText().toString().trim();
-        OpenAiClient.Endpoint endpoint;
-        try {
-            endpoint = OpenAiClient.Endpoint.parse(url);
-        } catch (IllegalArgumentException error) {
-            address.requestFocus();
-            address.setError("Enter a valid HTTPS Chat Completions endpoint.");
-            return;
-        }
-        String deployment = model.getText().toString().trim();
-        if (!endpoint.deploymentInPath() && deployment.isEmpty()) {
-            model.requestFocus();
-            model.setError("Enter your model or Foundry deployment name.");
-            return;
-        }
-        String replacement = key.getText().toString().trim();
-        if (replacement.isEmpty() && (!openAiSettings.hasKey()
-                || !endpoint.sameOrigin(OpenAiClient.Endpoint.parse(openAiSettings.url())))) {
-            key.requestFocus();
-            key.setError("Enter an API key for this endpoint.");
-            return;
-        }
-        if (!replacement.chars().allMatch(ch -> ch > 32 && ch < 127)) {
-            key.requestFocus();
-            key.setError("Enter an API key without whitespace.");
-            return;
-        }
-
-        cancelConnectionTest();
-        if (!test) {
-            try {
-                if (replacement.isEmpty()) openAiSettings.apiKey();
-                openAiSettings.save(url, deployment, replacement);
-                render();
-                toast("Connection saved");
-            } catch (IOException | GeneralSecurityException error) {
-                key.setError("Couldn’t save the connection. Re-enter your API key.");
-            }
-            return;
-        }
-
-        OpenAiClient.Request request = new OpenAiClient.Request();
-        testRequest = request;
-        status.setText("Testing connection…");
-        openAiWork.execute(() -> {
-            String message;
-            try {
-                String apiKey = replacement.isEmpty() ? openAiSettings.apiKey() : replacement;
-                request.complete(endpoint, deployment, apiKey, "Reply with OK.", "Connection test.");
-                message = "Connection successful.";
-            } catch (Exception error) {
-                message = connectionError(error);
-            }
-            String result = message;
-            runOnUiThread(() -> {
-                if (testRequest != request || isDestroyed()) return;
-                testRequest = null;
-                status.setText(result);
-            });
-        });
     }
 
     private void cancelConnectionTest() {
@@ -1558,15 +1743,21 @@ public final class MainActivity extends Activity {
     }
 
     private LinearLayout settingsItem(String title, String summary, String icon, Runnable click) {
+        return settingsItem(title, summary, icon, colors.muted(), click);
+    }
+
+    private LinearLayout settingsItem(String title, String summary, String icon, int summaryColor, Runnable click) {
         LinearLayout item = row();
         item.setMinimumHeight(dp(72));
         item.setPadding(dp(12), dp(12), dp(12), dp(12));
         item.setBackground(tappable(colors.surface(), 16));
-        item.addView(iconBox(icon, colors.tint(), colors.ink(), 40));
+        item.addView(iconBox(icon, colors.tint(), summaryColor == colors.accent() ? summaryColor : colors.ink(), 40));
         LinearLayout words = column();
         words.setPadding(dp(12), 0, dp(8), 0);
         add(words, title, 18, colors.ink(), true, 0);
-        add(words, summary, 14, colors.muted(), false, 4);
+        TextView detail = add(words, summary, 14, summaryColor, false, 4);
+        detail.setMaxLines(2);
+        detail.setEllipsize(TextUtils.TruncateAt.END);
         item.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
         item.addView(new Mark(this, "chevron", colors.muted()), new LinearLayout.LayoutParams(dp(20), dp(20)));
         item.setContentDescription(title + ", " + summary);
@@ -1629,7 +1820,7 @@ public final class MainActivity extends Activity {
         add(body, summary, 16, colors.ink(), true, 16);
         add(body, "Voice Entry feedback improves type, category, and spelling suggestions. Smart entry also uses the spelling corrections.",
             15, colors.muted(), false, 8);
-        add(body, "You can teach a corrected word during voice review. "
+        add(body, "Edit one misheard word in the transcript and save the entry to remember it. "
             + "Voice recordings are processed on this device and discarded.", 15, colors.muted(), false, 8);
         place(body, action("Clear feedback", null, colors.expenseTint(), colors.expense(), () -> {
             dialog.dismiss();
@@ -1683,6 +1874,8 @@ public final class MainActivity extends Activity {
         if (result == RESULT_OK && data != null && data.getData() != null) {
             if (request == IMAGE_REQUEST) importQr(data.getData());
             if (request == SMART_IMAGE_REQUEST) previewSmartImage(data.getData());
+            if (request == EXPORT_BACKUP_REQUEST) runBackup(data.getData(), true);
+            if (request == IMPORT_BACKUP_REQUEST) confirmBackupRestore(data.getData());
         }
     }
 
@@ -1753,7 +1946,7 @@ public final class MainActivity extends Activity {
             File destination = null;
             try {
                 if (existing == null) {
-                    File directory = new File(getFilesDir(), "bank-qr");
+                    File directory = QrImages.directory(this);
                     Files.createDirectories(directory.toPath());
                     destination = new File(directory, UUID.randomUUID() + ".png");
                     Files.move(staged.toPath(), destination.toPath(), StandardCopyOption.ATOMIC_MOVE);
@@ -1777,7 +1970,7 @@ public final class MainActivity extends Activity {
     }
 
     private File qrFile(LedgerStore.Qr code) {
-        return new File(new File(getFilesDir(), "bank-qr"), code.file());
+        return new File(QrImages.directory(this), code.file());
     }
 
     private void openQrViewer(LedgerStore.Qr code) {

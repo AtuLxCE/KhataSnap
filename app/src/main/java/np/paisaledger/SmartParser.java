@@ -20,6 +20,8 @@ final class SmartParser {
     private static final Pattern WEEKDAY = Pattern.compile("(last|next)-([a-z]{3})");
     private static final Pattern GROUPED_NUMBER = Pattern.compile(
         "(?<![0-9,])(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,2}(?:,[0-9]{2})*,[0-9]{3})(?![0-9,])");
+    private static final Pattern RETURNED_CASH = Pattern.compile(
+        "\\b(?:gave|handed)\\b[^!?\\n]*?\\b(?:got|received)\\s+(?:[^\\s!?]+\\s+){1,6}back\\b");
     private static final String SYSTEM = """
         Convert the input into a compact JSON array of actual NPR transactions.
         Each row is [type,category,arithmetic,date,title,wallet]. Use EXPENSE for money paid and INCOME for money received.
@@ -43,6 +45,7 @@ final class SmartParser {
         Resolve explicit month/day to the latest occurrence on or before today if no year was given.
         Examples:
         Yesterday I paid 3 fares at 75 each -> [["EXPENSE","TRANSPORT","3*75","yesterday","Bus fares",""]]
+        I gave the cashier 1000 cash and got 240 back -> [["EXPENSE","OTHER","1000-240","today","Shop purchase","Cash"]]
         Got my 8500 client invoice less 2% fee -> [["INCOME","BUSINESS","8500*(1-2/100)","today","Client invoice",""]]
         Last Friday spent 450 on food and paid 70 for bus -> [["EXPENSE","FOOD","450","last-fri","Food",""],["EXPENSE","TRANSPORT","70","last-fri","Bus fare",""]]
         I owe 1000 for electricity next week -> []
@@ -52,6 +55,10 @@ final class SmartParser {
     record Suggestion(TransactionParser.Draft draft, LocalDate date, String title, String wallet) {}
 
     private SmartParser() {}
+
+    static boolean hasFinancialEvidence(String text) {
+        return VoiceEntryParser.hasFinancialEvidence(text, RETURNED_CASH);
+    }
 
     static String instructions(String entry, LocalDate today) {
         return SYSTEM + "Today in Nepal is " + today + "." + relevantRules(entry);
@@ -84,8 +91,8 @@ final class SmartParser {
         if (Pattern.compile("\\b(deduction|deducted|deducting|withholding|withheld|less)\\b").matcher(normalized).find()) {
             rules.append("Record only the net amount received: gross minus flat deduction, or gross*(1-rate/100) for a percentage. Do not omit the deduction or create a second payment.\n");
         }
-        if (Pattern.compile("\\bchange\\b").matcher(normalized).find()) {
-            rules.append("Change returned at payment is NOT income: output ONE expense with amount tendered minus change. No separate change row.\n");
+        if (Pattern.compile("\\bchange\\b").matcher(normalized).find() || RETURNED_CASH.matcher(normalized).find()) {
+            rules.append("For change returned at the same payment, output one expense with amount tendered minus change. A later refund is a separate income.\n");
         }
         if (Pattern.compile("\\b(loan|principal|installment|instalment)\\b").matcher(normalized).find()) {
             rules.append("Loan principal and interest paid together are ONE EXPENSE OTHER: add the components.\n");

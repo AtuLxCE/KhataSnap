@@ -6,12 +6,24 @@ import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
 
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.HashMap;
 import java.util.Map;
 
 final class LedgerStore extends SQLiteOpenHelper {
+    private static final String[][] BACKUP_TABLES = {
+        {"entries", "id", "kind", "category", "paisa", "note", "day", "wallet"},
+        {"feedback", "phrase", "kind", "category", "updated"},
+        {"word_feedback", "heard", "corrected", "updated"},
+        {"qr", "id", "label", "file"}
+    };
+
     record Entry(long id, TransactionParser.Kind kind, TransactionParser.Category category,
                  long paisa, String note, String day, String wallet) {}
     record Qr(long id, String label, String file) {}
@@ -157,6 +169,76 @@ final class LedgerStore extends SQLiteOpenHelper {
 
     void deleteQr(long id) {
         getWritableDatabase().delete("qr", "id = ?", idArgs(id));
+    }
+
+    JSONObject backupData() throws JSONException {
+        SQLiteDatabase db = getReadableDatabase();
+        JSONObject data = new JSONObject();
+        db.beginTransaction();
+        try {
+            for (String[] table : BACKUP_TABLES) {
+                JSONArray rows = new JSONArray();
+                try (Cursor cursor = db.query(table[0], null, null, null, null, null, "rowid")) {
+                    while (cursor.moveToNext()) {
+                        JSONObject row = new JSONObject();
+                        for (int i = 1; i < table.length; i++) {
+                            String column = table[i];
+                            int index = cursor.getColumnIndexOrThrow(column);
+                            if (isBackupInteger(column)) row.put(column, cursor.getLong(index));
+                            else row.put(column, cursor.getString(index));
+                        }
+                        rows.put(row);
+                    }
+                }
+                data.put(table[0], rows);
+            }
+            db.setTransactionSuccessful();
+            return data;
+        } finally {
+            db.endTransaction();
+        }
+    }
+
+    List<Qr> restoreBackup(JSONObject data) throws JSONException {
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            List<Qr> previousCodes = codes();
+            for (String[] table : BACKUP_TABLES) {
+                JSONArray rows = data.getJSONArray(table[0]);
+                db.delete(table[0], null, null);
+                for (int index = 0; index < rows.length(); index++) {
+                    JSONObject row = rows.getJSONObject(index);
+                    ContentValues values = new ContentValues();
+                    for (int i = 1; i < table.length; i++) {
+                        String column = table[i];
+                        if (isBackupInteger(column)) {
+                            Object value = row.get(column);
+                            if (!(value instanceof Integer || value instanceof Long)) throw new JSONException(column);
+                            values.put(column, ((Number) value).longValue());
+                        } else {
+                            Object value = row.get(column);
+                            if (!(value instanceof String text)) throw new JSONException(column);
+                            switch (column) {
+                                case "kind" -> TransactionParser.Kind.valueOf(text);
+                                case "category" -> TransactionParser.Category.valueOf(text);
+                                case "day" -> LocalDate.parse(text);
+                            }
+                            values.put(column, text);
+                        }
+                    }
+                    db.insertOrThrow(table[0], null, values);
+                }
+            }
+            db.setTransactionSuccessful();
+            return previousCodes;
+        } finally {
+            db.endTransaction();
+        }
+    }
+
+    private static boolean isBackupInteger(String column) {
+        return column.equals("id") || column.equals("paisa") || column.equals("updated");
     }
 
     private static String[] idArgs(long id) {

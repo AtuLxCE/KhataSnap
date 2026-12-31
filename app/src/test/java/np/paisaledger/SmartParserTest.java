@@ -1,7 +1,9 @@
 package np.paisaledger;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
 
 import java.time.LocalDate;
 import java.util.ArrayList;
@@ -65,7 +67,24 @@ public class SmartParserTest {
         org.junit.Assert.assertTrue(rules.contains("EXPENSE BILLS"));
         org.junit.Assert.assertFalse(rules.contains("10,000"));
         org.junit.Assert.assertFalse(rules.contains("1200"));
-        org.junit.Assert.assertFalse(SmartParser.relevantRules("Lunch cost 250").contains("Change returned"));
+        assertFalse(SmartParser.relevantRules("Lunch cost 250").contains("change returned"));
+    }
+
+    @Test public void sendsColloquialCashChangeToSmartEntryAndReviewsOneNetExpense() throws Exception {
+        String description = "i gave cashir 700 cash and got 230 back cash.";
+        assertTrue(SmartParser.hasFinancialEvidence(description));
+        assertFalse(VoiceEntryParser.hasFinancialEvidence(description));
+        assertTrue(SmartParser.relevantRules(description).contains("amount tendered minus change"));
+        assertTrue(SmartParser.hasFinancialEvidence("I handed the cashier seven hundred and got two hundred thirty back"));
+        assertFalse(SmartParser.hasFinancialEvidence("I handed the cashier some cash and got change back"));
+        assertFalse(SmartParser.hasFinancialEvidence("If I gave the cashier 700 cash and got 230 back"));
+
+        var decoded = SmartParser.decode("[[\"EXPENSE\",\"OTHER\",\"700-230\",\"today\",\"Shop purchase\",\"Cash\"]]", TODAY);
+        var suggestions = SmartParser.groundMetadata(decoded, description, TODAY);
+        assertEquals(1, suggestions.size());
+        assertEquals(new TransactionParser.Draft(47000L, TransactionParser.Kind.EXPENSE, TransactionParser.Category.OTHER),
+            suggestions.get(0).draft());
+        assertEquals("Cash", suggestions.get(0).wallet());
     }
 
     private static List<String> signatures(String raw) throws Exception {

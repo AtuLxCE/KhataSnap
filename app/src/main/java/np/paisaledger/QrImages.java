@@ -1,6 +1,7 @@
 package np.paisaledger;
 
 import android.content.ContentResolver;
+import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.net.Uri;
@@ -21,6 +22,10 @@ import java.util.Collections;
 
 final class QrImages {
     private QrImages() {}
+
+    static File directory(Context context) {
+        return new File(context.getFilesDir(), "bank-qr");
+    }
 
     static Bitmap readBankImage(ContentResolver resolver, Uri uri) throws IOException {
         BitmapFactory.Options options = new BitmapFactory.Options();

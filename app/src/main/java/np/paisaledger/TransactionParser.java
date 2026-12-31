@@ -74,7 +74,11 @@ final class TransactionParser {
     }
 
     static String normalizeDigits(String text) {
-        String normalized = Normalizer.normalize(text, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);
+        return normalizeSpelling(text).toLowerCase(Locale.ROOT);
+    }
+
+    private static String normalizeSpelling(String text) {
+        String normalized = Normalizer.normalize(text, Normalizer.Form.NFKC);
         StringBuilder result = new StringBuilder();
         normalized.codePoints().forEach(point -> {
             int digit = Character.digit(point, 10);
@@ -103,6 +107,10 @@ final class TransactionParser {
 
     private static boolean numeral(String token) {
         return Character.isDigit(token.charAt(0)) || NUMBERS.containsKey(token) || SCALES.containsKey(token);
+    }
+
+    static boolean containsNumber(String text) {
+        return tokens(text).stream().anyMatch(TransactionParser::numeral);
     }
 
     private static Long amount(List<String> tokens) {
@@ -189,19 +197,20 @@ final class TransactionParser {
         return value != null && value < 100 ? value.toString() : "";
     }
 
-    static WordCorrection wordCorrection(String heard, String corrected) {
+    static WordCorrection wordCorrection(String heard, String displayed, String corrected) {
         List<String> source = tokens(heard);
-        List<String> target = tokens(corrected);
-        if (source.size() != target.size()) return null;
+        Matcher baseline = TOKEN.matcher(normalizeSpelling(displayed));
+        Matcher target = TOKEN.matcher(normalizeSpelling(corrected));
         WordCorrection result = null;
         for (int i = 0; i < source.size(); i++) {
+            if (!baseline.find() || !target.find()) return null;
             String original = source.get(i);
-            String replacement = target.get(i);
-            if (original.equals(replacement)) continue;
-            if (result != null || !learnableWord(original) || !learnableWord(replacement)) return null;
+            String replacement = target.group();
+            if (baseline.group().equals(replacement)) continue;
+            if (result != null || !learnableWord(original) || !learnableWord(normalizeDigits(replacement))) return null;
             result = new WordCorrection(original, replacement);
         }
-        return result;
+        return baseline.find() || target.find() ? null : result;
     }
 
     private static boolean learnableWord(String word) {
@@ -219,7 +228,7 @@ final class TransactionParser {
             String token = matcher.group();
             String replacement = corrections.get(normalizeDigits(token));
             matcher.appendReplacement(result, Matcher.quoteReplacement(
-                replacement != null && learnableWord(replacement) ? replacement : token));
+                replacement != null && learnableWord(normalizeDigits(replacement)) ? replacement : token));
         }
         matcher.appendTail(result);
         return result.toString();
