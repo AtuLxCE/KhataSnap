@@ -122,6 +122,7 @@ public final class MainActivity extends Activity {
     private boolean qrBusy;
     private boolean foreground;
     private String voiceStatus = "";
+    private static final String[] ACTIVITY_FILTERS = {"All", "Expenses", "Income"};
     private String activityFilter = "All";
     private int activityLimit = 50;
 
@@ -418,29 +419,29 @@ public final class MainActivity extends Activity {
     private void activity() {
         screenTitle("Activity", "Add entry", () -> entryEditor(null, null), true);
         LinearLayout controls = row();
-        LinearLayout filters = row();
-        filters.setPadding(dp(4), dp(4), dp(4), dp(4));
-        filters.setBackground(shape(colors.tint(), 28));
-        for (String filter : new String[]{"All", "Expenses", "Income"}) {
-            boolean active = filter.equals(activityFilter);
-            LinearLayout item = action(filter, null, active ? colors.ink() : colors.tint(),
-                active ? colors.page() : colors.muted(), () -> {
-                activityFilter = filter;
-                activityLimit = 50;
-                tabOffsets[Tab.ACTIVITY.ordinal()] = 0;
-                render();
-            });
-            LinearLayout.LayoutParams parameters = new LinearLayout.LayoutParams(0, -2, 1);
-            item.setSelected(active);
-            item.setMinimumHeight(dp(44));
-            filters.addView(item, parameters);
+        LinearLayout listing = column();
+        int selected = 0;
+        for (int i = 0; i < ACTIVITY_FILTERS.length; i++) {
+            if (ACTIVITY_FILTERS[i].equals(activityFilter)) selected = i;
         }
-        controls.addView(filters, new LinearLayout.LayoutParams(0, -2, 1));
+        GlassTabs filters = new GlassTabs(this, colors, ACTIVITY_FILTERS, selected, index -> {
+            activityFilter = ACTIVITY_FILTERS[index];
+            activityLimit = 50;
+            tabOffsets[Tab.ACTIVITY.ordinal()] = 0;
+            tabScroll.scrollTo(0, 0);
+            activityEntries(listing);
+        });
+        controls.addView(filters, new LinearLayout.LayoutParams(0, dp(50), 1));
         LinearLayout.LayoutParams toggleParams = new LinearLayout.LayoutParams(dp(48), dp(48));
         toggleParams.setMarginStart(dp(8));
         controls.addView(figureToggle(), toggleParams);
         place(content, controls, 28);
+        place(content, listing, 0);
+        activityEntries(listing);
+    }
 
+    private void activityEntries(LinearLayout listing) {
+        listing.removeAllViews();
         List<LedgerStore.Entry> entries = store.entries(null, null, 0);
         Map<String, Long> dayNets = new java.util.HashMap<>();
         for (LedgerStore.Entry entry : entries) {
@@ -467,27 +468,28 @@ public final class MainActivity extends Activity {
                 if (!figuresVisible) dayTotal.setContentDescription("Daily total hidden");
                 dayTotal.setPadding(dp(8), 0, 0, 0);
                 day.addView(dayTotal);
-                place(content, day, 32);
-                rule(content, 10);
+                place(listing, day, 32);
+                rule(listing, 10);
                 previous = entry.day();
             }
-            place(content, entryCard(entry), 0);
-            rule(content, 0);
+            place(listing, entryCard(entry), 0);
+            rule(listing, 0);
         }
         if (matches == 0) {
-            empty(content, "activity", "No matching entries", "Your saved entries will appear here.");
+            empty(listing, "activity", "No matching entries", "Your saved entries will appear here.");
         }
         if (matches > 0) {
-            TextView count = add(content, Math.min(matches, activityLimit) + " entries · Amounts in NPR",
+            TextView count = add(listing, Math.min(matches, activityLimit) + " entries · Amounts in NPR",
                 13, colors.muted(), false, 20);
             count.setGravity(Gravity.CENTER);
         }
         if (matches > activityLimit) {
-            place(content, action("Show more", null, colors.surface(), colors.accent(), () -> {
+            place(listing, action("Show more", null, colors.surface(), colors.accent(), () -> {
                 activityLimit += 50;
-                render();
+                activityEntries(listing);
             }), 12);
         }
+        listing.post(glassTabs::invalidateBackdrop);
     }
 
     private LinearLayout entryCard(LedgerStore.Entry entry) {

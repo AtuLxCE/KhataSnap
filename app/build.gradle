@@ -19,6 +19,9 @@ android {
             version '3.22.1'
         }
     }
+    packaging {
+        jniLibs { useLegacyPackaging true }
+    }
     signingConfigs {
         release {
             def keystorePath = System.getenv('KHATASNAP_KEYSTORE')
@@ -32,6 +35,9 @@ android {
     }
     buildTypes {
         release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt')
             if (System.getenv('KHATASNAP_KEYSTORE')) {
                 signingConfig signingConfigs.release
             }

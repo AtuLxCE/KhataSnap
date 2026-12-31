@@ -19,6 +19,8 @@ import android.graphics.Shader;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
+import android.text.TextUtils;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.MotionEvent;
@@ -44,8 +46,8 @@ final class GlassTabs extends LinearLayout {
     private final RectF highlight = new RectF();
     private final Path glassOutline = new Path();
     private final float density;
-    private final Mark[] icons = new Mark[LABELS.length];
-    private final TextView[] captions = new TextView[LABELS.length];
+    private final Mark[] icons;
+    private final TextView[] captions;
     private final int[] sourceLocation = new int[2];
     private final int[] glassLocation = new int[2];
     private final BackdropBlur blur;
@@ -67,56 +69,82 @@ final class GlassTabs extends LinearLayout {
     private boolean scrubbing;
 
     GlassTabs(Context context, Appearance.Palette colors, int selected, IntConsumer select) {
+        this(context, colors, LABELS, ICONS, selected, select);
+    }
+
+    GlassTabs(Context context, Appearance.Palette colors, String[] labels, int selected, IntConsumer select) {
+        this(context, colors, labels, null, selected, select);
+    }
+
+    private GlassTabs(Context context, Appearance.Palette colors, String[] labels, String[] glyphs,
+                      int selected, IntConsumer select) {
         super(context);
         this.colors = colors;
+        boolean compact = glyphs == null;
+        captions = new TextView[labels.length];
+        icons = compact ? null : new Mark[labels.length];
         onSelect = select;
         touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
         this.selected = selected;
         position = selected;
         density = getResources().getDisplayMetrics().density;
-        blur = Build.VERSION.SDK_INT >= 31 ? new BackdropBlur(dp(18)) : null;
+        blur = !compact && Build.VERSION.SDK_INT >= 31 ? new BackdropBlur(dp(18)) : null;
         setOrientation(HORIZONTAL);
         setPadding(dp(5), dp(4), dp(5), dp(4));
         setWillNotDraw(false);
-        setElevation(dp(10));
+        if (!compact) setElevation(dp(10));
         setClipToOutline(true);
         setOutlineProvider(new ViewOutlineProvider() {
             @Override public void getOutline(View view, Outline outline) {
                 outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), view.getHeight() / 2f);
             }
         });
-        for (int i = 0; i < LABELS.length; i++) {
+        for (int i = 0; i < captions.length; i++) {
             int index = i;
             LinearLayout button = new LinearLayout(context);
             button.setOrientation(VERTICAL);
             button.setGravity(Gravity.CENTER);
             button.setFocusable(true);
-            button.setContentDescription(LABELS[i]);
-            button.setOnClickListener(view -> {
-                if (selected != index) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-                select.accept(index);
-            });
+            button.setContentDescription(labels[i]);
+            button.setOnClickListener(view -> activate(index));
             GradientDrawable mask = new GradientDrawable();
             mask.setColor(Color.WHITE);
             mask.setCornerRadius(dp(26));
             button.setBackground(new RippleDrawable(ColorStateList.valueOf(alpha(colors.accent(), 40)), null, mask));
 
-            icons[i] = new Mark(context, ICONS[i], colors.muted());
-            button.addView(icons[i], new LayoutParams(dp(22), dp(22)));
+            if (!compact) {
+                icons[i] = new Mark(context, glyphs[i], colors.muted());
+                button.addView(icons[i], new LayoutParams(dp(22), dp(22)));
+            }
             TextView caption = new TextView(context);
-            caption.setText(LABELS[i]);
-            caption.setTextSize(11);
+            caption.setText(labels[i]);
+            caption.setTextSize(compact ? 14 : 11);
             caption.setGravity(Gravity.CENTER);
             caption.setSingleLine();
             caption.setIncludeFontPadding(false);
             caption.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
-            LayoutParams label = new LayoutParams(-2, -2);
-            label.topMargin = dp(4);
+            LayoutParams label = compact ? new LayoutParams(-1, -1) : new LayoutParams(-2, -2);
+            if (compact) {
+                caption.setPadding(dp(3), 0, dp(3), 0);
+                caption.setEllipsize(TextUtils.TruncateAt.END);
+                caption.setAutoSizeTextTypeUniformWithConfiguration(10, 14, 1, TypedValue.COMPLEX_UNIT_SP);
+            } else label.topMargin = dp(4);
             button.addView(caption, label);
             captions[i] = caption;
             addView(button, new LayoutParams(0, -1, 1f));
         }
         tintTabs();
+    }
+
+    private void activate(int index) {
+        if (index == selected) return;
+        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+        onSelect.accept(index);
+        if (selected != index) select(index);
+    }
+
+    private float mirrorPosition(float position) {
+        return getLayoutDirection() == LAYOUT_DIRECTION_RTL ? captions.length - 1f - position : position;
     }
 
     void setBackdrop(View source) {
@@ -162,12 +190,12 @@ final class GlassTabs extends LinearLayout {
     }
 
     private void tintTabs() {
-        for (int i = 0; i < LABELS.length; i++) {
+        for (int i = 0; i < captions.length; i++) {
             boolean active = i == selected;
             float emphasis = Math.max(0f, 1f - Math.abs(position - i));
             int color = blend(colors.muted(), colors.accent(), emphasis);
             getChildAt(i).setSelected(active);
-            icons[i].setColor(color);
+            if (icons != null) icons[i].setColor(color);
             captions[i].setTextColor(color);
             captions[i].setTypeface(android.graphics.Typeface.create(
                 active ? "sans-serif-medium" : "sans-serif", android.graphics.Typeface.NORMAL));
@@ -192,8 +220,8 @@ final class GlassTabs extends LinearLayout {
 
     @Override public boolean onTouchEvent(MotionEvent event) {
         if (!scrubbing) return super.onTouchEvent(event);
-        float slot = (getWidth() - getPaddingLeft() - getPaddingRight()) / (float) LABELS.length;
-        position = TabMotion.position(event.getX(), getPaddingLeft(), slot, LABELS.length);
+        float slot = (getWidth() - getPaddingLeft() - getPaddingRight()) / (float) captions.length;
+        position = mirrorPosition(TabMotion.position(event.getX(), getPaddingLeft(), slot, captions.length));
         tintTabs();
         invalidate();
         if (event.getActionMasked() == MotionEvent.ACTION_UP
@@ -201,10 +229,8 @@ final class GlassTabs extends LinearLayout {
             int target = event.getActionMasked() == MotionEvent.ACTION_CANCEL ? selected : Math.round(position);
             scrubbing = false;
             getParent().requestDisallowInterceptTouchEvent(false);
-            if (target != selected) {
-                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-                onSelect.accept(target);
-            } else select(selected);
+            if (target != selected) activate(target);
+            else select(selected);
             performClick();
         }
         return true;
@@ -261,8 +287,8 @@ final class GlassTabs extends LinearLayout {
     }
 
     private void drawHighlight(Canvas canvas) {
-        float tabWidth = (getWidth() - getPaddingLeft() - getPaddingRight()) / (float) LABELS.length;
-        float visualPosition = Math.max(0f, Math.min(LABELS.length - 1f, position));
+        float tabWidth = (getWidth() - getPaddingLeft() - getPaddingRight()) / (float) captions.length;
+        float visualPosition = mirrorPosition(Math.max(0f, Math.min(captions.length - 1f, position)));
         float center = getPaddingLeft() + tabWidth * (visualPosition + .5f);
         float half = tabWidth / 2f - dp(4) + stretch / 2f;
         highlight.set(Math.max(dp(5), center - half), dp(5),
