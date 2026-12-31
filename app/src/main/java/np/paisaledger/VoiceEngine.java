@@ -12,10 +12,8 @@ import org.json.JSONException;
 
 import java.io.File;
 import java.io.IOException;
-import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.nio.file.StandardCopyOption;
 import java.util.Arrays;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -27,12 +25,9 @@ final class VoiceEngine implements AutoCloseable {
         void onError(String message);
     }
 
-    private static final String ENGLISH_MODEL = "tinyasr-english.tzf";
-    private static final String ENGLISH_VAD = "tinyasr-vad.onnx";
     private static final int RATE = 16_000;
     private static final int CHUNK = 800;
     private static final int MAX_SAMPLES = 10 * RATE;
-    private static final Object MODEL_INSTALL = new Object();
 
     private final Context context;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -201,35 +196,25 @@ final class VoiceEngine implements AutoCloseable {
         if (closed) return 0;
         if (english == 0) {
             System.loadLibrary("paisa_speech");
-            english = openEnglish(assetFile(ENGLISH_MODEL), assetFile(ENGLISH_VAD));
+            english = openEnglish(ModelDownloads.file(context, ModelDownloads.SPEECH).getAbsolutePath(),
+                ModelDownloads.file(context, ModelDownloads.VAD).getAbsolutePath());
         }
-        if (english == 0) throw new IOException("Could not load the bundled speech model");
+        if (english == 0) throw new IOException("Could not load the downloaded speech model");
         return english;
     }
 
-    private String assetFile(String name) throws IOException {
-        File asset = new File(context.getNoBackupFilesDir(), name);
-        synchronized (MODEL_INSTALL) {
-            if (!asset.isFile()) {
-                File temp = File.createTempFile("paisa-model-", ".tmp", context.getNoBackupFilesDir());
-                try (InputStream input = context.getAssets().open(name)) {
-                    Files.copy(input, temp.toPath(), StandardCopyOption.REPLACE_EXISTING);
-                    Files.move(temp.toPath(), asset.toPath(), StandardCopyOption.ATOMIC_MOVE);
-                } finally {
-                    Files.deleteIfExists(temp.toPath());
-                }
-            }
-        }
-        return asset.getAbsolutePath();
+    void unload() {
+        worker.execute(() -> {
+            if (english != 0) closeEnglish(english);
+            english = 0;
+        });
     }
 
     @Override public void close() {
         cancel();
         closed = true;
         microphone.shutdown();
-        worker.execute(() -> {
-            if (english != 0) closeEnglish(english);
-        });
+        unload();
         worker.shutdown();
     }
 

@@ -21,6 +21,8 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.InputFilter;
 import android.text.InputType;
 import android.text.TextUtils;
@@ -36,6 +38,7 @@ import android.view.WindowManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.animation.PathInterpolator;
 import android.widget.ArrayAdapter;
+import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -85,7 +88,17 @@ public final class MainActivity extends Activity {
     private LedgerStore store;
     private VoiceEngine voice;
     private SmartEngine smartEngine;
-    private ExecutorService smartWork;
+    private final ExecutorService smartWork = Executors.newSingleThreadExecutor();
+    private final Handler modelHandler = new Handler(Looper.getMainLooper());
+    private final Runnable modelPoll = this::refreshModels;
+    private final Map<ModelDownloads.Model, ModelRow> modelRows = new EnumMap<>(ModelDownloads.Model.class);
+    private ModelDownloads models;
+    private boolean dictationReady;
+    private boolean smartReady;
+    private boolean modelRefreshRunning;
+    private boolean smartParsing;
+
+    private record ModelRow(TextView status, Button action) {}
     private final ExecutorService images = Executors.newSingleThreadExecutor();
     private Tab tab = Tab.HOME;
     private Speech speech = Speech.IDLE;
@@ -126,11 +139,11 @@ public final class MainActivity extends Activity {
         strongFont = android.os.Build.VERSION.SDK_INT >= 28
             ? Typeface.create(regularFont, 600, false) : Typeface.create(regularFont, Typeface.BOLD);
         store = new LedgerStore(this);
-        if (BuildConfig.HAS_VOICE) voice = new VoiceEngine(this);
-        if (BuildConfig.HAS_SMART_PARSER) {
-            smartEngine = new SmartEngine(this);
-            smartWork = Executors.newSingleThreadExecutor();
-        }
+        models = new ModelDownloads(this);
+        voice = new VoiceEngine(this);
+        smartEngine = new SmartEngine(this);
+        dictationReady = models.ready(ModelDownloads.Model.DICTATION);
+        smartReady = models.ready(ModelDownloads.Model.SMART);
         if (state != null) {
             tab = Tab.valueOf(state.getString("tab", Tab.HOME.name()));
             month = YearMonth.parse(state.getString("month", month.toString()));
@@ -142,7 +155,7 @@ public final class MainActivity extends Activity {
                 Math.min(offsets.length, tabOffsets.length));
         }
         render();
-        if (voice != null) voice.warmUp();
+        if (dictationReady) voice.warmUp();
         if (state == null) handleShare(getIntent());
     }
 
@@ -166,10 +179,12 @@ public final class MainActivity extends Activity {
     @Override protected void onStart() {
         super.onStart();
         foreground = true;
+        refreshModels();
     }
 
     @Override protected void onStop() {
         foreground = false;
+        modelHandler.removeCallbacks(modelPoll);
         if (speech == Speech.RECORDING) voice.cancel();
         super.onStop();
     }
@@ -177,11 +192,9 @@ public final class MainActivity extends Activity {
     @Override protected void onDestroy() {
         if (pageMotion != null) pageMotion.cancel();
         if (qrDialog != null) qrDialog.dismiss();
-        if (voice != null) voice.close();
-        if (smartWork != null) {
-            smartWork.execute(smartEngine::close);
-            smartWork.shutdown();
-        }
+        voice.close();
+        smartWork.execute(smartEngine::close);
+        smartWork.shutdown();
         images.shutdown();
         if (pendingQr != null) pendingQr.delete();
         store.close();
@@ -308,18 +321,22 @@ public final class MainActivity extends Activity {
         long expense = total(records, Kind.EXPENSE);
         place(content, balanceCard(current, income, expense), 0);
 
-        if (BuildConfig.HAS_VOICE) voiceActions();
+        if (dictationReady) voiceActions();
         else place(content, action("Add entry", "plus", colors.ink(), colors.page(),
             () -> entryEditor(null, null)), 24);
-        if (BuildConfig.HAS_SMART_PARSER) {
+        if (smartReady) {
             place(content, action("Describe an entry", "edit", colors.surface(), colors.ink(),
                 this::smartTextEntry), 12);
+        }
+        if (!dictationReady && !smartReady) {
+            place(content, action("Get voice and smart entry", "down", colors.surface(), colors.ink(),
+                this::modelSettings), 12);
         }
         List<LedgerStore.Entry> recent = store.entries(null, null, 4);
         heading(content, "Recent activity", recent.isEmpty() ? null : "See all",
             () -> selectTab(Tab.ACTIVITY), 40);
         if (recent.isEmpty()) {
-            empty(content, "activity", "No entries yet", BuildConfig.HAS_VOICE
+            empty(content, "activity", "No entries yet", dictationReady
                 ? "Record or enter your first transaction." : "Enter your first transaction.");
         } else {
             for (LedgerStore.Entry entry : recent) {
@@ -683,7 +700,7 @@ public final class MainActivity extends Activity {
             voice.stop();
             return;
         }
-        if (speech != Speech.IDLE) return;
+        if (speech != Speech.IDLE || !dictationReady) return;
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, MIC_REQUEST);
             return;
@@ -702,7 +719,7 @@ public final class MainActivity extends Activity {
                 if (foreground) {
                     render();
                     String corrected = TransactionParser.correctTranscript(transcript, store.corrections());
-                    if (BuildConfig.HAS_SMART_PARSER) parseSmartEntry(corrected);
+                    if (smartReady) parseSmartEntry(corrected);
                     else entryEditor(null, corrected);
                 } else {
                     voiceStatus = "Recording ended while the app was in the background.";
@@ -752,6 +769,8 @@ public final class MainActivity extends Activity {
     }
 
     private void parseSmartEntry(String description) {
+        if (!smartReady || smartParsing) return;
+        smartParsing = true;
         AlertDialog progress = new AlertDialog.Builder(this).setTitle("Reading entry on this device")
             .setMessage("The first review may take longer while the model loads.")
             .setNegativeButton("Cancel", null).show();
@@ -769,6 +788,7 @@ public final class MainActivity extends Activity {
             List<SmartParser.Suggestion> result = suggestions;
             boolean parseFailed = failed;
             runOnUiThread(() -> {
+                smartParsing = false;
                 if (!progress.isShowing() || isDestroyed()) return;
                 progress.dismiss();
                 if (!foreground) return;
@@ -963,13 +983,104 @@ public final class MainActivity extends Activity {
             settings.dismiss();
             themeSettings();
         }), 0);
-        if (BuildConfig.HAS_VOICE && !BuildConfig.HAS_SMART_PARSER) {
+        place(body, settingsItem("Offline models", "Download or remove dictation and smart parsing", "down", () -> {
+            settings.dismiss();
+            modelSettings();
+        }), 12);
+        if (dictationReady) {
             place(body, settingsItem("Voice feedback", "Review or clear learned corrections", "mic", () -> {
                 settings.dismiss();
                 voiceFeedback();
             }), 12);
         }
         settings.show();
+    }
+
+    private void modelSettings() {
+        LinearLayout body = column();
+        body.setPadding(dp(20), dp(8), dp(20), 0);
+        add(body, "A connection is needed for downloads. Voice and smart entry work offline once installed.",
+            14, colors.muted(), false, 0);
+        modelRows.clear();
+        for (ModelDownloads.Model model : ModelDownloads.Model.values()) {
+            add(body, model.label, 18, colors.ink(), true, 16);
+            add(body, model.sizeLabel, 14, colors.muted(), false, 4);
+            TextView status = add(body, "Checking…", 14, colors.muted(), false, 6);
+            Button action = new Button(this);
+            action.setAllCaps(false);
+            action.setVisibility(View.GONE);
+            body.addView(action);
+            modelRows.put(model, new ModelRow(status, action));
+        }
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(body);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Offline models")
+            .setView(scroll).setPositiveButton("Done", null).create();
+        dialog.setOnDismissListener(ignored -> modelRows.clear());
+        dialog.show();
+        refreshModels();
+    }
+
+    private void refreshModels() {
+        modelHandler.removeCallbacks(modelPoll);
+        if (!foreground || isDestroyed() || modelRefreshRunning) return;
+        modelRefreshRunning = true;
+        models.refresh(status -> runOnUiThread(() -> showModelStatus(status)), statuses -> runOnUiThread(() -> {
+            modelRefreshRunning = false;
+            if (!foreground || isDestroyed()) return;
+            boolean newDictation = models.ready(ModelDownloads.Model.DICTATION);
+            boolean newSmart = models.ready(ModelDownloads.Model.SMART);
+            if (dictationReady != newDictation || smartReady != newSmart) {
+                if (dictationReady != newDictation) {
+                    if (newDictation) voice.warmUp();
+                    else voice.unload();
+                }
+                if (smartReady && !newSmart) smartWork.execute(smartEngine::close);
+                dictationReady = newDictation;
+                smartReady = newSmart;
+                if (tab == Tab.HOME) {
+                    tabOffsets[tab.ordinal()] = tabScroll.getScrollY();
+                    showTabContent(0);
+                }
+            }
+            statuses.forEach(this::showModelStatus);
+            if (!modelRows.isEmpty() || models.pending()) modelHandler.postDelayed(modelPoll, 1200);
+        }));
+    }
+
+    private void showModelStatus(ModelDownloads.Status status) {
+        ModelRow row = modelRows.get(status.model());
+        if (row == null) return;
+        row.status().setText(status.detail());
+        Button button = row.action();
+        button.setVisibility(status.state() == ModelDownloads.State.VERIFYING ? View.GONE : View.VISIBLE);
+        button.setEnabled(true);
+        String label = switch (status.state()) {
+            case MISSING -> "Download";
+            case DOWNLOADING -> "Cancel download";
+            case VERIFYING -> "Checking";
+            case READY -> "Remove";
+            case FAILED -> "Retry";
+        };
+        button.setText(label);
+        button.setContentDescription(label + " " + status.model().label);
+        button.setOnClickListener(view -> {
+            if (status.state() == ModelDownloads.State.READY) {
+                if ((status.model() == ModelDownloads.Model.DICTATION && speech != Speech.IDLE)
+                    || (status.model() == ModelDownloads.Model.SMART && smartParsing)) {
+                    toast("Finish the current entry before removing the model.");
+                    return;
+                }
+                confirm("Remove " + status.model().label.toLowerCase(Locale.ROOT) + " model?", "Remove",
+                    () -> models.remove(status.model(), () -> runOnUiThread(this::refreshModels)));
+            } else if (status.state() == ModelDownloads.State.DOWNLOADING) {
+                button.setEnabled(false);
+                models.remove(status.model(), () -> runOnUiThread(this::refreshModels));
+            } else {
+                button.setEnabled(false);
+                models.download(status.model(), () -> runOnUiThread(this::refreshModels));
+            }
+        });
     }
 
     private LinearLayout settingsItem(String title, String summary, String icon, Runnable click) {

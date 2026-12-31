@@ -2,15 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-llama=third_party/llama.cpp
-revision=8642541b255bfb5dc39cd351a178be09013a55d6
-if [[ ! -d "$llama" ]]; then
-    git clone --depth 1 --branch b11960 https://github.com/ggml-org/llama.cpp.git "$llama"
-fi
-if [[ "$(git -C "$llama" rev-parse HEAD)" != "$revision" ]]; then
-    echo "Expected llama.cpp b11960 at $llama" >&2
-    exit 1
-fi
+bash tools/fetch-llama.sh
 
 asset=app/src/smart/assets/lfm3.gguf
 checksum=3793e1e6e2266919d6e015287221b41100175a98eddaba92e111aed3b05c93c4

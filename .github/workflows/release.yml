@@ -53,11 +53,8 @@ jobs:
             exit 1
           fi
 
-      - name: Fetch speech models
-        run: ./tools/fetch-model.sh
-
-      - name: Fetch Smart model and inference runtime
-        run: bash tools/fetch-smart-model.sh
+      - name: Fetch the inference runtime
+        run: bash tools/fetch-llama.sh
 
       - name: Check signing secrets
         env:
@@ -87,23 +84,14 @@ jobs:
           KHATASNAP_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
           KHATASNAP_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           KHATASNAP_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
-        run: |
-          ./gradlew :app:assembleRelease :app:bundleRelease \
-            :app:testManualReleaseUnitTest :app:testVoiceReleaseUnitTest :app:testSmartReleaseUnitTest \
-            :app:lintManualRelease :app:lintVoiceRelease :app:lintSmartRelease --max-workers=2
+        run: ./gradlew :app:assembleRelease :app:bundleRelease :app:testReleaseUnitTest :app:lintRelease --max-workers=2
 
       - name: Collect release artifacts
         run: |
           set -euo pipefail
           mkdir -p release
-          for edition in manual voice smart; do
-            suffix="-$edition"
-            if [ "$edition" = voice ]; then suffix=; fi
-            cp "app/build/outputs/apk/$edition/release/app-$edition-release.apk" \
-              "release/KhataSnap-${GITHUB_REF_NAME}${suffix}.apk"
-            cp "app/build/outputs/bundle/${edition}Release/app-$edition-release.aab" \
-              "release/KhataSnap-${GITHUB_REF_NAME}${suffix}.aab"
-          done
+          cp app/build/outputs/apk/release/app-release.apk "release/KhataSnap-${GITHUB_REF_NAME}.apk"
+          cp app/build/outputs/bundle/release/app-release.aab "release/KhataSnap-${GITHUB_REF_NAME}.aab"
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2

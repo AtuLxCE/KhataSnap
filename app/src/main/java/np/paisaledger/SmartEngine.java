@@ -2,18 +2,13 @@ package np.paisaledger;
 
 import android.content.Context;
 
-import java.io.File;
 import java.io.IOException;
-import java.io.InputStream;
-import java.nio.file.Files;
-import java.nio.file.StandardCopyOption;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.util.List;
 
 /** Owned by the activity's parser executor. All inference and file I/O run on that thread. */
 final class SmartEngine implements AutoCloseable {
-    private static final long MODEL_BYTES = 1_099_627_808L;
     private final Context context;
     private long model;
 
@@ -24,7 +19,7 @@ final class SmartEngine implements AutoCloseable {
     List<SmartParser.Suggestion> parse(String entry, LocalDate today) throws Exception {
         if (model == 0) {
             System.loadLibrary("paisa_smart");
-            model = open(extractModel(context).getAbsolutePath());
+            model = open(ModelDownloads.file(context, ModelDownloads.LFM).getAbsolutePath());
             if (model == 0) throw new IOException("Could not load the LFM3 model");
         }
         return SmartParser.parse(entry, today, prompt -> {
@@ -32,23 +27,6 @@ final class SmartEngine implements AutoCloseable {
             if (json == null) throw new IOException("Could not parse the transaction");
             return json;
         });
-    }
-
-    private static synchronized File extractModel(Context context) throws IOException {
-        File directory = context.getNoBackupFilesDir();
-        File target = new File(directory, "lfm3-q4-k-m-3793e1e6.gguf");
-        if (target.length() == MODEL_BYTES) return target;
-
-        File partial = new File(directory, target.getName() + ".partial");
-        try (InputStream asset = context.getAssets().open("lfm3.gguf")) {
-            long size = Files.copy(asset, partial.toPath(), StandardCopyOption.REPLACE_EXISTING);
-            if (size != MODEL_BYTES) throw new IOException("Incomplete LFM3 model");
-            Files.move(partial.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE,
-                StandardCopyOption.REPLACE_EXISTING);
-            return target;
-        } finally {
-            Files.deleteIfExists(partial.toPath());
-        }
     }
 
     @Override public void close() {
