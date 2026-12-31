@@ -21,11 +21,8 @@ import java.util.function.Consumer;
 final class ModelDownloads {
     static final String SPEECH = "tinyasr-english.tzf";
     static final String VAD = "tinyasr-vad.onnx";
-    static final String LFM = "lfm3-q4-k-m-3793e1e6.gguf";
     private static final String TINY_URL = "https://huggingface.co/TelegramMessenger/TinyASR/resolve/"
         + "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/models/";
-    private static final String LFM_URL = "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/"
-        + "cd0c74c575b5c416f3011b5b4c298077f26ca8c2/LFM3-1.7B-Q4_K_M.gguf?download=true";
     private static final String DOWNLOAD_FOLDER = "model-downloads";
     private static final ExecutorService WORK = Executors.newSingleThreadExecutor();
 
@@ -36,10 +33,7 @@ final class ModelDownloads {
             new Part(SPEECH, TINY_URL + "en-ru-uk.tzf.gz?download=true", true, 38_257_705L, 33_400_935L,
                 "78ab8bfdf294829dcc804ec9403283bb9ce4e69483ea59812c49ea5934b7ee69"),
             new Part(VAD, TINY_URL + "silero_vad.onnx.gz?download=true", true, 2_204_103L, 1_936_861L,
-                "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31"))),
-        SMART("Smart parsing", "LFM3-1.7B · about 1.1 GB to download and install", List.of(
-            new Part(LFM, LFM_URL, false, 1_099_627_808L, 1_099_627_808L,
-                "3793e1e6e2266919d6e015287221b41100175a98eddaba92e111aed3b05c93c4")));
+                "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31")));
 
         final String label;
         final String sizeLabel;
@@ -139,6 +133,30 @@ final class ModelDownloads {
                 preferences.edit().putString(errorKey(model), "Could not remove the model. Try again.").commit();
             } finally {
                 changed.run();
+            }
+        });
+    }
+
+    // Clean up only the discontinued model and its pending transfer on upgrades.
+    void retireLegacyModel() {
+        WORK.execute(() -> {
+            String name = "lfm3-q4-k-m-3793e1e6.gguf";
+            try {
+                long id = preferences.getLong(name, -1);
+                File staging = context.getExternalFilesDir(DOWNLOAD_FOLDER);
+                if (staging != null) {
+                    File download = new File(staging, name + ".download");
+                    if (id < 0 && download.exists() && manager != null) id = recoverDownload(download);
+                    if (id >= 0 && manager != null) manager.remove(id);
+                    Files.deleteIfExists(download.toPath());
+                } else if (id >= 0 && manager != null) {
+                    manager.remove(id);
+                }
+                Files.deleteIfExists(file(context, name).toPath());
+                Files.deleteIfExists(file(context, name + ".partial").toPath());
+                preferences.edit().remove(name).remove("requested_SMART").remove("error_SMART").apply();
+            } catch (IOException | RuntimeException ignored) {
+                // Retry cleanup at the next launch.
             }
         });
     }

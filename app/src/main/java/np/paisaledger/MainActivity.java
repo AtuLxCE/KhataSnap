@@ -34,7 +34,6 @@ import android.text.Spanned;
 import android.text.style.ForegroundColorSpan;
 import android.widget.ImageView;
 import android.widget.ProgressBar;
-import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -62,6 +61,8 @@ import androidx.core.view.WindowInsetsCompat;
 
 import java.io.File;
 import java.io.IOException;
+import java.net.SocketTimeoutException;
+import java.security.GeneralSecurityException;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.time.LocalDate;
@@ -76,30 +77,33 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class MainActivity extends Activity {
     private static final String APPEARANCE_PREFS = "appearance";
     private static final String THEME_KEY = "theme";
-    private static final String HIDDEN_FIGURE = "××××";
+    private static final String HIDDEN_FIGURE = "****";
     private static final int MIC_REQUEST = 10;
     private static final int IMAGE_REQUEST = 11;
     private static final int UPDATE_SOURCE_REQUEST = 12;
     private static final int UPDATE_ALERTS_REQUEST = 13;
+    private static final int SMART_IMAGE_REQUEST = 14;
     private static final ZoneId NEPAL = ZoneId.of("Asia/Kathmandu");
     private static final DateTimeFormatter MONTH = DateTimeFormatter.ofPattern("MMMM yyyy", Locale.ENGLISH);
     private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("dd MMM yyyy", Locale.ENGLISH);
 
     private enum Tab { HOME, ACTIVITY, INSIGHTS, QR }
     private enum Speech { IDLE, RECORDING, PROCESSING }
-    private enum SmartModel { MISSING, LOADING, READY, FAILED }
 
     private LedgerStore store;
     private VoiceEngine voice;
     private ModelDownloads models;
     private boolean dictationReady;
-    private SmartModel smartModel = SmartModel.MISSING;
-    private AtomicBoolean smartCancellation;
+    private OpenAiSettings openAiSettings;
+    private final ExecutorService openAiWork = Executors.newCachedThreadPool();
+    private OpenAiClient.Request smartRequest;
+    private OpenAiClient.Request testRequest;
+    private boolean settingsOpen;
+    private android.window.OnBackInvokedCallback settingsBack;
     private boolean modelRefreshRunning;
     private final Handler modelHandler = new Handler(Looper.getMainLooper());
     private final Runnable modelPoll = this::refreshModels;
@@ -150,9 +154,11 @@ public final class MainActivity extends Activity {
         store = new LedgerStore(this);
         models = new ModelDownloads(this);
         voice = new VoiceEngine(this);
-        if (models.ready(ModelDownloads.Model.SMART)) loadSmartModel();
+        openAiSettings = new OpenAiSettings(this);
+        models.retireLegacyModel();
         dictationReady = models.ready(ModelDownloads.Model.DICTATION);
         if (state != null) {
+            settingsOpen = state.getBoolean("settingsOpen");
             tab = Tab.valueOf(state.getString("tab", Tab.HOME.name()));
             month = YearMonth.parse(state.getString("month", month.toString()));
             activityFilter = state.getString("filter", "All");
@@ -163,6 +169,7 @@ public final class MainActivity extends Activity {
             if (offsets != null) System.arraycopy(offsets, 0, tabOffsets, 0,
                 Math.min(offsets.length, tabOffsets.length));
         }
+        if (settingsOpen) registerSettingsBack();
         render();
         if (dictationReady) voice.warmUp();
         if (state == null) {
@@ -188,12 +195,13 @@ public final class MainActivity extends Activity {
 
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
+        state.putBoolean("settingsOpen", settingsOpen);
         state.putString("tab", tab.name());
         state.putString("month", month.toString());
         state.putString("filter", activityFilter);
         state.putInt("limit", activityLimit);
         state.putBoolean("pendingSmartRecording", pendingSmartRecording);
-        if (tabScroll != null) tabOffsets[tab.ordinal()] = tabScroll.getScrollY();
+        if (!settingsOpen && tabScroll != null) tabOffsets[tab.ordinal()] = tabScroll.getScrollY();
         state.putIntArray("tabOffsets", tabOffsets);
         state.putLong("selectedQrId", selectedQrId);
     }
@@ -218,6 +226,8 @@ public final class MainActivity extends Activity {
         if (qrDialog != null) qrDialog.dismiss();
         if (settingsDialog != null) settingsDialog.dismiss();
         if (voice != null) voice.close();
+        cancelConnectionTest();
+        openAiWork.shutdownNow();
         images.shutdown();
         if (pendingQr != null) pendingQr.delete();
         store.close();
@@ -237,9 +247,18 @@ public final class MainActivity extends Activity {
         ViewCompat.setOnApplyWindowInsetsListener(root, (view, insets) -> {
             Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars()
                 | WindowInsetsCompat.Type.displayCutout());
-            view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+            int bottom = settingsOpen ? Math.max(bars.bottom, insets.getInsets(WindowInsetsCompat.Type.ime()).bottom)
+                : bars.bottom;
+            view.setPadding(bars.left, bars.top, bars.right, bottom);
             return insets;
         });
+
+        if (settingsOpen) {
+            showSettingsPage(root);
+            setContentView(root);
+            ViewCompat.requestApplyInsets(root);
+            return;
+        }
 
         LinearLayout header = row();
         appHeader = header;
@@ -382,16 +401,11 @@ public final class MainActivity extends Activity {
             new LinearLayout.LayoutParams(0, -2, 1));
         LinearLayout.LayoutParams smartParams = new LinearLayout.LayoutParams(0, -2, 1);
         smartParams.leftMargin = dp(8);
-        methods.addView(action("Smart entry", "edit", colors.surface(), colors.ink(), this::smartTextEntry),
+        methods.addView(action("Smart entry", "wave", colors.surface(), colors.ink(), this::smartEntry),
             smartParams);
         place(content, methods, 8);
-        String status = !voiceStatus.isEmpty() ? voiceStatus : switch (smartModel) {
-            case LOADING -> "Loading Smart entry…";
-            case FAILED -> "Liquid model couldn’t load";
-            default -> "";
-        };
-        if (!status.isEmpty()) {
-            add(content, status, 13, colors.muted(), false, 8)
+        if (!voiceStatus.isEmpty()) {
+            add(content, voiceStatus, 13, colors.muted(), false, 8)
                 .setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         }
     }
@@ -435,29 +449,27 @@ public final class MainActivity extends Activity {
     private void activity() {
         screenTitle("Activity", "Add entry", () -> entryEditor(null, null), true);
         LinearLayout controls = row();
-        LinearLayout filters = row();
-        filters.setPadding(dp(4), dp(4), dp(4), dp(4));
-        filters.setBackground(shape(colors.tint(), 28));
-        for (String filter : new String[]{"All", "Expenses", "Income"}) {
-            boolean active = filter.equals(activityFilter);
-            LinearLayout item = action(filter, null, active ? colors.ink() : colors.tint(),
-                active ? colors.page() : colors.muted(), () -> {
-                activityFilter = filter;
-                activityLimit = 50;
-                tabOffsets[Tab.ACTIVITY.ordinal()] = 0;
-                render();
-            });
-            LinearLayout.LayoutParams parameters = new LinearLayout.LayoutParams(0, -2, 1);
-            item.setSelected(active);
-            item.setMinimumHeight(dp(44));
-            filters.addView(item, parameters);
-        }
+        LinearLayout results = column();
+        ActivityFilters filters = new ActivityFilters(this, colors, strongFont, activityFilter, filter -> {
+            activityFilter = filter;
+            activityLimit = 50;
+            tabOffsets[Tab.ACTIVITY.ordinal()] = 0;
+            showActivityEntries(results);
+            tabScroll.scrollTo(0, 0);
+            glassTabs.invalidateBackdrop();
+        });
         controls.addView(filters, new LinearLayout.LayoutParams(0, -2, 1));
         LinearLayout.LayoutParams toggleParams = new LinearLayout.LayoutParams(dp(48), dp(48));
         toggleParams.setMarginStart(dp(8));
         controls.addView(figureToggle(), toggleParams);
         place(content, controls, 28);
 
+        place(content, results, 0);
+        showActivityEntries(results);
+    }
+
+    private void showActivityEntries(LinearLayout results) {
+        results.removeAllViews();
         List<LedgerStore.Entry> entries = store.entries(null, null, 0);
         Map<String, Long> dayNets = new java.util.HashMap<>();
         for (LedgerStore.Entry entry : entries) {
@@ -484,23 +496,23 @@ public final class MainActivity extends Activity {
                 if (!figuresVisible) dayTotal.setContentDescription("Daily total hidden");
                 dayTotal.setPadding(dp(8), 0, 0, 0);
                 day.addView(dayTotal);
-                place(content, day, 32);
-                rule(content, 10);
+                place(results, day, 32);
+                rule(results, 10);
                 previous = entry.day();
             }
-            place(content, entryCard(entry), 0);
-            rule(content, 0);
+            place(results, entryCard(entry), 0);
+            rule(results, 0);
         }
         if (matches == 0) {
-            empty(content, "activity", "No matching entries", "Your saved entries will appear here.");
+            empty(results, "activity", "No matching entries", "Your saved entries will appear here.");
         }
         if (matches > 0) {
-            TextView count = add(content, Math.min(matches, activityLimit) + " entries · Amounts in NPR",
+            TextView count = add(results, Math.min(matches, activityLimit) + " entries · Amounts in NPR",
                 13, colors.muted(), false, 20);
             count.setGravity(Gravity.CENTER);
         }
         if (matches > activityLimit) {
-            place(content, action("Show more", null, colors.surface(), colors.accent(), () -> {
+            place(results, action("Show more", null, colors.surface(), colors.accent(), () -> {
                 activityLimit += 50;
                 render();
             }), 12);
@@ -709,8 +721,8 @@ public final class MainActivity extends Activity {
     }
 
     private void record(boolean smart) {
-        if (speech != Speech.IDLE || smartCancellation != null) return;
-        if (!dictationReady || (smart && smartModel != SmartModel.READY)) {
+        if (speech != Speech.IDLE || smartRequest != null) return;
+        if (!dictationReady) {
             modelSettings();
             return;
         }
@@ -776,20 +788,44 @@ public final class MainActivity extends Activity {
             .setPositiveButton("Close", null).show();
     }
 
-    private void smartTextEntry() {
-        if (smartCancellation != null || speech != Speech.IDLE) return;
-        switch (smartModel) {
-            case MISSING -> { modelSettings(); return; }
-            case LOADING -> { toast("Loading Smart entry…"); return; }
-            case FAILED -> {
-                new AlertDialog.Builder(this).setTitle("Liquid model couldn’t load")
-                    .setNegativeButton("Close", null)
-                    .setNeutralButton("Offline models", (dialog, button) -> modelSettings())
-                    .setPositiveButton("Retry", (dialog, button) -> loadSmartModel()).show();
-                return;
-            }
-            case READY -> {}
+    private void smartEntry() {
+        if (smartRequest != null || speech != Speech.IDLE) return;
+        if (!openAiSettings.hasKey()) {
+            settings();
+            return;
         }
+        Dialog dialog = new Dialog(this);
+        LinearLayout body = settingsPanel(dialog, "Smart entry");
+        add(body, "Say the amount and what the transaction was for.", 15, colors.muted(), false, 8);
+        LinearLayout record = action(dictationReady ? "Start recording" : "Set up dictation",
+            "mic", colors.ink(), colors.page(), () -> {
+                dialog.dismiss();
+                record(true);
+            });
+        record.setMinimumHeight(dp(56));
+        place(body, record, 16);
+        place(body, action("Add text or image", "plus", colors.surface(), colors.ink(), () -> {
+            dialog.dismiss();
+            smartInputOptions();
+        }), 8);
+        showSettingsPanel(dialog, null);
+    }
+
+    private void smartInputOptions() {
+        Dialog dialog = new Dialog(this);
+        LinearLayout body = settingsPanel(dialog, "Add text or image");
+        place(body, settingsItem("Type a description", "Enter the transaction details", "edit", () -> {
+            dialog.dismiss();
+            smartTextEntry();
+        }), 12);
+        place(body, settingsItem("Choose an image", "Use a bill or transaction screenshot", "image", () -> {
+            dialog.dismiss();
+            pickSmartImage();
+        }), 8);
+        showSettingsPanel(dialog, null);
+    }
+
+    private void smartTextEntry() {
         LinearLayout body = column();
         body.setPadding(dp(21), dp(8), dp(21), 0);
         EditText entry = field("e.g. Yesterday I paid 3 bus fares at NPR 75 each via eSewa", "",
@@ -798,7 +834,6 @@ public final class MainActivity extends Activity {
         body.addView(entry);
         AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle("Smart entry")
             .setView(body).setNegativeButton("Cancel", null).setPositiveButton("Review", null);
-        if (dictationReady) builder.setNeutralButton("Speak", (dialog, button) -> record(true));
         AlertDialog dialog = builder.create();
         dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
         dialog.show();
@@ -813,10 +848,59 @@ public final class MainActivity extends Activity {
         });
     }
 
+    private void pickSmartImage() {
+        Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        picker.setType("image/*");
+        picker.addCategory(Intent.CATEGORY_OPENABLE);
+        startActivityForResult(picker, SMART_IMAGE_REQUEST);
+    }
+
+    private void previewSmartImage(Uri uri) {
+        if (!"content".equals(uri.getScheme())) return;
+        images.execute(() -> {
+            SmartEntryImage.Attachment image;
+            try {
+                image = SmartEntryImage.read(getContentResolver(), uri);
+            } catch (IOException | RuntimeException error) {
+                runOnUiThread(() -> {
+                    if (!isDestroyed() && !isFinishing()) toast("Couldn’t open that image.");
+                });
+                return;
+            }
+            runOnUiThread(() -> {
+                if (isDestroyed() || isFinishing() || speech != Speech.IDLE || smartRequest != null) return;
+                Dialog dialog = new Dialog(this);
+                LinearLayout body = settingsPanel(dialog, "Review image");
+                ImageView preview = new ImageView(this);
+                preview.setImageBitmap(image.preview());
+                preview.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                preview.setContentDescription("Selected bill or transaction screenshot");
+                LinearLayout.LayoutParams previewParams = new LinearLayout.LayoutParams(-1, dp(208));
+                previewParams.topMargin = dp(12);
+                body.addView(preview, previewParams);
+                add(body, "Review sends this image to your configured endpoint.", 14, colors.muted(), false, 8);
+                place(body, action("Review", null, colors.ink(), colors.page(), () -> {
+                    dialog.dismiss();
+                    parseSmartEntry(null, false, image.jpeg());
+                }), 16);
+                place(body, action("Cancel", null, colors.surface(), colors.ink(), dialog::dismiss), 8);
+                showSettingsPanel(dialog, null);
+            });
+        });
+    }
+
     private void parseSmartEntry(String description, boolean fromVoice) {
-        if (smartModel != SmartModel.READY || smartCancellation != null) return;
-        AtomicBoolean cancelled = new AtomicBoolean();
-        smartCancellation = cancelled;
+        parseSmartEntry(description, fromVoice, null);
+    }
+
+    private void parseSmartEntry(String description, boolean fromVoice, byte[] image) {
+        if (smartRequest != null) return;
+        if (!openAiSettings.hasKey()) {
+            settings();
+            return;
+        }
+        OpenAiClient.Request request = new OpenAiClient.Request();
+        smartRequest = request;
         ProgressBar spinner = new ProgressBar(this);
         FrameLayout body = new FrameLayout(this);
         body.setPadding(dp(24), dp(12), dp(24), dp(12));
@@ -826,38 +910,50 @@ public final class MainActivity extends Activity {
             .setOnCancelListener(dialog -> cancelSmartParse())
             .setNegativeButton("Cancel", (dialog, button) -> cancelSmartParse()).show();
         LocalDate today = LocalDate.now(NEPAL);
-        SmartEngine.WORK.execute(() -> {
-            List<SmartParser.Suggestion> suggestions;
+        openAiWork.execute(() -> {
+            List<SmartParser.Suggestion> result = List.of();
+            String error = null;
             try {
-                suggestions = SmartEngine.INSTANCE.parse(description, today, cancelled);
-            } catch (Exception | LinkageError error) {
-                Log.w("KhataSnapSmart", "Smart entry inference failed: " + error.getClass().getSimpleName());
-                suggestions = null;
+                if (image != null || VoiceEntryParser.hasFinancialEvidence(description)) {
+                    var endpoint = OpenAiClient.Endpoint.parse(openAiSettings.url());
+                    String instructions = image == null ? SmartParser.instructions(description, today)
+                        : SmartParser.imageInstructions(today);
+                    String input = image == null ? SmartParser.normalizeAmounts(description) : "Read this bill or transaction screenshot.";
+                    String response = request.complete(endpoint, openAiSettings.model(), openAiSettings.apiKey(),
+                        instructions, input, image);
+                    result = SmartParser.decode(response, today);
+                    if (image == null) result = SmartParser.groundMetadata(result, description, today);
+                }
+            } catch (Exception failure) {
+                error = connectionError(failure);
             }
-            List<SmartParser.Suggestion> result = suggestions;
+            List<SmartParser.Suggestion> suggestions = result;
+            String message = error;
             runOnUiThread(() -> {
-                if (smartCancellation != cancelled || isDestroyed()) return;
-                smartCancellation = null;
+                if (smartRequest != request || isDestroyed()) return;
+                smartRequest = null;
                 smartDialog.dismiss();
                 smartDialog = null;
                 if (!foreground) return;
-                if (result == null || result.isEmpty()) {
+                if (message != null || suggestions.isEmpty()) {
                     new AlertDialog.Builder(this)
-                        .setTitle(result == null ? "Couldn’t read this entry" : "No transaction found")
-                        .setMessage("Try describing a completed transaction with an amount in NPR.")
+                        .setTitle(message != null ? "Couldn’t read this entry" : "No transaction found")
+                        .setMessage(message != null ? message : image == null
+                            ? "Describe a completed transaction with an amount in NPR."
+                            : "Choose an image that shows a completed NPR payment.")
                         .setNegativeButton("Close", null)
                         .setPositiveButton("Enter manually", (dialog, button) ->
                             entryEditor(null, fromVoice ? description : null, null, description, false, null))
                         .show();
-                } else reviewSmartEntries(description, result, 0, fromVoice);
+                } else reviewSmartEntries(description, suggestions, 0, fromVoice);
             });
         });
     }
 
     private void cancelSmartParse() {
-        if (smartCancellation == null) return;
-        smartCancellation.set(true);
-        smartCancellation = null;
+        if (smartRequest == null) return;
+        smartRequest.cancel();
+        smartRequest = null;
         smartDialog.dismiss();
         smartDialog = null;
     }
@@ -1055,32 +1151,199 @@ public final class MainActivity extends Activity {
     }
 
     private void settings() {
-        Dialog dialog = new Dialog(this);
-        LinearLayout body = settingsPanel(dialog, "Settings");
+        if (settingsOpen) return;
+        if (tabScroll != null) tabOffsets[tab.ordinal()] = tabScroll.getScrollY();
+        settingsOpen = true;
+        registerSettingsBack();
+        render();
+    }
+
+    private void registerSettingsBack() {
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            settingsBack = this::closeSettings;
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, settingsBack);
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    @Override public void onBackPressed() {
+        if (settingsOpen) closeSettings();
+        else super.onBackPressed();
+    }
+
+    private void closeSettings() {
+        cancelConnectionTest();
+        if (android.os.Build.VERSION.SDK_INT >= 33 && settingsBack != null) {
+            getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(settingsBack);
+            settingsBack = null;
+        }
+        settingsOpen = false;
+        if (getCurrentFocus() != null) {
+            getSystemService(android.view.inputmethod.InputMethodManager.class)
+                .hideSoftInputFromWindow(getCurrentFocus().getWindowToken(), 0);
+        }
+        render();
+    }
+
+    private void showSettingsPage(LinearLayout root) {
+        LinearLayout header = row();
+        header.setPadding(dp(12), dp(8), dp(24), dp(8));
+        header.addView(iconButton("back", "Back", this::closeSettings, colors.page(), colors.ink()));
+        TextView title = text("Settings", 26, colors.ink(), true);
+        title.setPadding(dp(8), 0, 0, 0);
+        ViewCompat.setAccessibilityHeading(title, true);
+        header.addView(title);
+        place(root, header, 0);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        LinearLayout body = column();
+        body.setFocusableInTouchMode(true);
+        body.setPadding(dp(24), dp(8), dp(24), dp(24));
+        scroll.addView(body);
+        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        body.requestFocus();
+
+        addConnectionForm(body);
+        rule(body, 24);
         String theme = appearance.label;
         if (appearance == Appearance.SYSTEM) theme += " · currently " + (colors.isDark() ? "Dark" : "Light");
-        place(body, settingsItem("Theme", theme, "theme", () -> {
-            dialog.dismiss();
-            themeSettings();
-        }), 16);
-        place(body, settingsItem("Offline models", "Download or remove dictation and smart parsing", "down", () -> {
-            dialog.dismiss();
-            modelSettings();
-        }), 8);
-        {
-            place(body, settingsItem("Voice feedback", "Review or clear learned corrections", "mic", () -> {
-                dialog.dismiss();
-                voiceFeedback();
-            }), 8);
-        }
+        place(body, settingsItem("Theme", theme, "theme", this::themeSettings), 16);
+        place(body, settingsItem("Dictation", "Manage offline speech recognition", "down", this::modelSettings), 8);
+        place(body, settingsItem("Voice feedback", "Review or clear learned corrections", "mic", this::voiceFeedback), 8);
         if (!BuildConfig.DEBUG) {
-            place(body, settingsItem("App updates", "Installed version " + BuildConfig.VERSION_NAME, "down", () -> {
-                dialog.dismiss();
-                updateSettings();
-            }), 8);
+            place(body, settingsItem("App updates", "Installed version " + BuildConfig.VERSION_NAME,
+                "down", this::updateSettings), 8);
         }
-        place(body, action("Done", null, colors.ink(), colors.page(), dialog::dismiss), 16);
-        showSettingsPanel(dialog, null);
+    }
+
+    private void addConnectionForm(LinearLayout body) {
+        TextView heading = add(body, "OpenAI connection", 20, colors.ink(), true, 8);
+        ViewCompat.setAccessibilityHeading(heading, true);
+        add(body, "Smart entry sends your description, transcript, or selected image to this endpoint.", 14, colors.muted(), false, 6);
+        EditText endpoint = connectionField(body, "Endpoint", "https://resource.openai.azure.com/openai/v1",
+            openAiSettings.url(), InputType.TYPE_TEXT_VARIATION_URI, 2048);
+        EditText model = connectionField(body, "Model or deployment name", "e.g. your Foundry deployment name",
+            openAiSettings.model(), InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS, 160);
+        EditText key = connectionField(body, "API key", openAiSettings.hasKey() ? "Saved key · enter to replace" : "Enter your API key",
+            "", InputType.TYPE_TEXT_VARIATION_PASSWORD, 4096);
+        key.setTransformationMethod(android.text.method.PasswordTransformationMethod.getInstance());
+        key.setSaveEnabled(false);
+        key.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        TextView status = text("", 14, colors.muted(), false);
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+
+        LinearLayout buttons = row();
+        LinearLayout test = action("Test connection", null, colors.surface(), colors.ink(),
+            () -> submitConnection(endpoint, model, key, status, true));
+        buttons.addView(test, new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout.LayoutParams saveParams = new LinearLayout.LayoutParams(0, -2, 1);
+        saveParams.leftMargin = dp(8);
+        buttons.addView(action("Save", null, colors.ink(), colors.page(),
+            () -> submitConnection(endpoint, model, key, status, false)), saveParams);
+        place(body, buttons, 12);
+        place(body, status, 6);
+        if (openAiSettings.hasKey()) {
+            place(body, action("Clear connection", null, colors.surface(), colors.expense(), () ->
+                new AlertDialog.Builder(this).setTitle("Clear saved connection?")
+                    .setNegativeButton("Cancel", null).setPositiveButton("Clear", (dialog, which) -> {
+                        try {
+                            openAiSettings.clear();
+                            cancelConnectionTest();
+                            render();
+                        } catch (IOException error) {
+                            status.setText("Couldn’t clear the connection. Try again.");
+                        }
+                    }).show()), 6);
+        }
+    }
+
+    private EditText connectionField(LinearLayout parent, String label, String hint, String value, int flags, int maxLength) {
+        TextView caption = add(parent, label, 14, colors.ink(), true, 12);
+        EditText input = field(hint, value, InputType.TYPE_CLASS_TEXT | flags, maxLength);
+        input.setSingleLine(true);
+        input.setId(View.generateViewId());
+        caption.setLabelFor(input.getId());
+        place(parent, input, 0);
+        return input;
+    }
+
+    private void submitConnection(EditText address, EditText model, EditText key, TextView status, boolean test) {
+        String url = address.getText().toString().trim();
+        OpenAiClient.Endpoint endpoint;
+        try {
+            endpoint = OpenAiClient.Endpoint.parse(url);
+        } catch (IllegalArgumentException error) {
+            address.requestFocus();
+            address.setError("Enter a valid HTTPS Chat Completions endpoint.");
+            return;
+        }
+        String deployment = model.getText().toString().trim();
+        if (!endpoint.deploymentInPath() && deployment.isEmpty()) {
+            model.requestFocus();
+            model.setError("Enter your model or Foundry deployment name.");
+            return;
+        }
+        String replacement = key.getText().toString().trim();
+        if (replacement.isEmpty() && (!openAiSettings.hasKey()
+                || !endpoint.sameOrigin(OpenAiClient.Endpoint.parse(openAiSettings.url())))) {
+            key.requestFocus();
+            key.setError("Enter an API key for this endpoint.");
+            return;
+        }
+        if (!replacement.chars().allMatch(ch -> ch > 32 && ch < 127)) {
+            key.requestFocus();
+            key.setError("Enter an API key without whitespace.");
+            return;
+        }
+
+        cancelConnectionTest();
+        if (!test) {
+            try {
+                if (replacement.isEmpty()) openAiSettings.apiKey();
+                openAiSettings.save(url, deployment, replacement);
+                render();
+                toast("Connection saved");
+            } catch (IOException | GeneralSecurityException error) {
+                key.setError("Couldn’t save the connection. Re-enter your API key.");
+            }
+            return;
+        }
+
+        OpenAiClient.Request request = new OpenAiClient.Request();
+        testRequest = request;
+        status.setText("Testing connection…");
+        openAiWork.execute(() -> {
+            String message;
+            try {
+                String apiKey = replacement.isEmpty() ? openAiSettings.apiKey() : replacement;
+                request.complete(endpoint, deployment, apiKey, "Reply with OK.", "Connection test.");
+                message = "Connection successful.";
+            } catch (Exception error) {
+                message = connectionError(error);
+            }
+            String result = message;
+            runOnUiThread(() -> {
+                if (testRequest != request || isDestroyed()) return;
+                testRequest = null;
+                status.setText(result);
+            });
+        });
+    }
+
+    private void cancelConnectionTest() {
+        if (testRequest == null) return;
+        testRequest.cancel();
+        testRequest = null;
+    }
+
+    private String connectionError(Exception error) {
+        if (error instanceof OpenAiClient.EndpointException) return error.getMessage();
+        if (error instanceof SocketTimeoutException) return "The endpoint took too long to respond.";
+        if (error instanceof GeneralSecurityException) return "Re-enter your API key in Settings.";
+        if (error instanceof IOException) return "Couldn’t reach the endpoint. Check the address and your connection.";
+        return "The endpoint returned an unexpected response. Check your model and endpoint settings.";
     }
 
     private void updateSettings() {
@@ -1174,7 +1437,7 @@ public final class MainActivity extends Activity {
 
     private void modelSettings() {
         Dialog dialog = new Dialog(this);
-        LinearLayout body = settingsPanel(dialog, "Offline models");
+        LinearLayout body = settingsPanel(dialog, "Dictation");
         modelRows.clear();
         for (ModelDownloads.Model model : ModelDownloads.Model.values()) {
             LinearLayout card = panel(colors.surface(), 16, 16);
@@ -1199,31 +1462,8 @@ public final class MainActivity extends Activity {
         refreshModels();
     }
 
-    private void loadSmartModel() {
-        smartModel = SmartModel.LOADING;
-        refreshHome();
-        File weights = ModelDownloads.file(this, ModelDownloads.LFM);
-        SmartEngine.WORK.execute(() -> {
-            SmartModel next;
-            try {
-                SmartEngine.INSTANCE.load(weights);
-                next = SmartModel.READY;
-            } catch (IOException | LinkageError | RuntimeException error) {
-                Log.e("KhataSnapSmart", "Liquid model startup failed", error);
-                next = SmartModel.FAILED;
-            }
-            SmartModel result = next;
-            runOnUiThread(() -> {
-                if (isDestroyed() || smartModel != SmartModel.LOADING) return;
-                smartModel = result;
-                refreshHome();
-                refreshModels();
-            });
-        });
-    }
-
     private void refreshHome() {
-        if (tab != Tab.HOME || tabScroll == null) return;
+        if (settingsOpen || tab != Tab.HOME || tabScroll == null) return;
         tabOffsets[tab.ordinal()] = tabScroll.getScrollY();
         showTabContent(0);
     }
@@ -1236,18 +1476,10 @@ public final class MainActivity extends Activity {
             modelRefreshRunning = false;
             if (!foreground || isDestroyed()) return;
             boolean newDictation = models.ready(ModelDownloads.Model.DICTATION);
-            boolean newSmart = models.ready(ModelDownloads.Model.SMART);
             if (dictationReady != newDictation) {
                 dictationReady = newDictation;
                 if (newDictation) voice.warmUp();
                 else voice.unload();
-                refreshHome();
-            }
-            if (newSmart && smartModel == SmartModel.MISSING) {
-                loadSmartModel();
-            } else if (!newSmart && smartModel != SmartModel.MISSING) {
-                smartModel = SmartModel.MISSING;
-                SmartEngine.WORK.execute(SmartEngine.INSTANCE::close);
                 refreshHome();
             }
             statuses.forEach(this::showModelStatus);
@@ -1258,15 +1490,7 @@ public final class MainActivity extends Activity {
     private void showModelStatus(ModelDownloads.Status status) {
         ModelRow modelRow = modelRows.get(status.model());
         if (modelRow == null || isDestroyed()) return;
-        String detail = status.detail();
-        if (status.state() == ModelDownloads.State.READY && status.model() == ModelDownloads.Model.SMART) {
-            detail = switch (smartModel) {
-                case LOADING -> "Loading into memory…";
-                case FAILED -> "Couldn’t load";
-                default -> detail;
-            };
-        }
-        modelRow.status().setText(detail);
+        modelRow.status().setText(status.detail());
         modelRow.transferred().setText(status.megabytes());
         boolean showProgress = status.state() == ModelDownloads.State.DOWNLOADING
             || status.state() == ModelDownloads.State.VERIFYING;
@@ -1288,9 +1512,7 @@ public final class MainActivity extends Activity {
         button.setTooltipText(label + " " + status.model().label);
         button.setOnClickListener(view -> {
             if (status.state() == ModelDownloads.State.READY) {
-                if ((status.model() == ModelDownloads.Model.DICTATION && speech != Speech.IDLE)
-                    || (status.model() == ModelDownloads.Model.SMART
-                        && (smartCancellation != null || speech != Speech.IDLE))) {
+                if (speech != Speech.IDLE) {
                     toast("Finish the current entry before removing the model.");
                     return;
                 }
@@ -1313,12 +1535,7 @@ public final class MainActivity extends Activity {
         place(body, action("Remove", null, colors.expenseTint(), colors.expense(), () -> {
             dialog.dismiss();
             modelSettings();
-            models.remove(model, () -> {
-                if (model == ModelDownloads.Model.SMART && !models.ready(model)) {
-                    SmartEngine.WORK.execute(SmartEngine.INSTANCE::close);
-                }
-                runOnUiThread(this::refreshModels);
-            });
+            models.remove(model, () -> runOnUiThread(this::refreshModels));
         }), 16);
         place(body, action("Cancel", null, colors.ink(), colors.page(), () -> {
             dialog.dismiss();
@@ -1410,7 +1627,7 @@ public final class MainActivity extends Activity {
         String summary = learned + (learned == 1 ? " phrase learned" : " phrases learned") + " · "
             + words + (words == 1 ? " word corrected" : " words corrected");
         add(body, summary, 16, colors.ink(), true, 16);
-        add(body, "Voice Entry feedback improves type, category, and spelling suggestions. Smart Voice uses the spelling corrections.",
+        add(body, "Voice Entry feedback improves type, category, and spelling suggestions. Smart entry also uses the spelling corrections.",
             15, colors.muted(), false, 8);
         add(body, "You can teach a corrected word during voice review. "
             + "Voice recordings are processed on this device and discarded.", 15, colors.muted(), false, 8);
@@ -1463,8 +1680,9 @@ public final class MainActivity extends Activity {
         if (request == UPDATE_SOURCE_REQUEST && getPackageManager().canRequestPackageInstalls()) {
             AppUpdates.requestInstall(this);
         }
-        if (request == IMAGE_REQUEST && result == RESULT_OK && data != null && data.getData() != null) {
-            importQr(data.getData());
+        if (result == RESULT_OK && data != null && data.getData() != null) {
+            if (request == IMAGE_REQUEST) importQr(data.getData());
+            if (request == SMART_IMAGE_REQUEST) previewSmartImage(data.getData());
         }
     }
 

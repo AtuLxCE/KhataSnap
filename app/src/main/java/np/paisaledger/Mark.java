@@ -123,6 +123,14 @@ final class Mark extends View {
             case "logo" -> line(canvas, 3, 18, 8, 9, 12, 15, 16, 6, 21, 18);
             case "chevron" -> line(canvas, 9, 5, 16, 12, 9, 19);
             case "back" -> line(canvas, 15, 5, 8, 12, 15, 19);
+            case "wave" -> {
+                line(canvas, 3, 12, 6, 12, 8, 7, 12, 17, 15, 5, 18, 12, 21, 12);
+            }
+            case "image" -> {
+                canvas.drawRoundRect(3, 4, 21, 20, 3, 3, pen);
+                canvas.drawCircle(8, 9, 1, pen);
+                line(canvas, 5, 17, 10, 12, 13, 15, 17, 11, 20, 14);
+            }
             case "share" -> {
                 line(canvas, 12, 16, 12, 4, 8, 8);
                 line(canvas, 12, 4, 16, 8);

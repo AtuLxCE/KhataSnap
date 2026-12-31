@@ -18,11 +18,10 @@ Point Gradle at your Android SDK with `ANDROID_HOME` or a local `local.propertie
 ```sh
 git clone https://github.com/<your-username>/KhataSnap.git
 cd KhataSnap
-bash tools/fetch-llama.sh
 ./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
 ```
 
-Builds do not require model weights. Download Dictation and Smart parsing from Settings in the app. `./tools/fetch-model.sh` and `bash tools/fetch-smart-model.sh` are optional developer downloads for local model evaluation only. Model files are not stored in Git or bundled in APKs. Find the APK under `app/build/outputs/apk/debug/`.
+Builds compile the speech runtime and require no model weights. Download Dictation from Settings or use `./tools/fetch-model.sh` for local speech testing. Model files are downloaded separately from APKs. Find the APK under `app/build/outputs/apk/debug/`.
 
 ## Project constraints
 
@@ -54,18 +53,7 @@ Run the same checks as CI before opening a pull request:
 ./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
 ```
 
-For a one-off local LLM verification, run the 30-prompt LFM3 regression evaluation and the additional varied-payment cases with the exact native parser used by the app. These are opt-in checks, not CI or release gates. Fetch the models and build the host runner with CMake and a host C++17 compiler:
-
-```sh
-cmake -S app/src/main/cpp -B build/smart-host -DCMAKE_BUILD_TYPE=Release \
-  -DKHATASNAP_VOICE=OFF -DKHATASNAP_SMART=ON
-cmake --build build/smart-host --parallel
-KHATASNAP_SMART_TEST_RUNNER="$PWD/build/smart-host/paisa_smart" \
-KHATASNAP_SMART_TEST_MODEL="$PWD/app/src/smart/assets/lfm3.gguf" \
-  ./gradlew :app:testDebugUnitTest --rerun-tasks
-```
-
-These tests run actual model inference and can take several minutes on a CPU. Without both environment variables, the model evaluations are skipped, not passed. Keep expected amounts, categories, and dates independent of the prompt; do not change expected results merely to accommodate a model error. Use additional amounts and wording to check that prompt changes generalize.
+Test Smart entry with synthetic transaction text. Supply your own HTTPS endpoint, model or deployment name, and API key in Settings. Use **Test connection** before saving and review the resulting transaction fields before saving a sample entry. Keep API keys and real transaction text out of tests, logs, and issues.
 
 Add unit tests for parser, storage, or formatting changes. For UI changes, include a short manual smoke test in the pull request description, for example:
 
@@ -96,7 +84,7 @@ Maintainers publish releases from Git tags:
 
 1. Update `versionCode` (increment it) and `versionName` in `app/build.gradle` and commit the change.
 2. Create and push a tag matching the version name, for example `v0.3.0`.
-3. `.github/workflows/release.yml` verifies that the tag matches `versionName`, runs release tests and lint, and publishes a small signed APK and AAB, with `updates.json` generated from the APK metadata and checksum. No model downloads or LLM evaluations run in this workflow.
+3. `.github/workflows/release.yml` verifies that the tag matches `versionName`, runs release tests and lint, and publishes a small signed APK and AAB, with `updates.json` generated from the APK metadata and checksum. The workflow runs without model weights.
 
 The release workflow requires these repository secrets:
 

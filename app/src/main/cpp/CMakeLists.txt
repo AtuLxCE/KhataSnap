@@ -2,17 +2,6 @@ cmake_minimum_required(VERSION 3.22)
 project(khatasnap LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
-option(KHATASNAP_VOICE "Build TinyASR" ON)
-option(KHATASNAP_SMART "Build the LFM3 parser" OFF)
-
-if(KHATASNAP_SMART)
-    include(smart.cmake)
-endif()
-
-if(NOT KHATASNAP_VOICE)
-    return()
-endif()
-
 add_library(paisa_speech SHARED tiny_english.cpp)
 target_link_options(paisa_speech PRIVATE "-Wl,-z,max-page-size=16384")
 

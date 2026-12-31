@@ -53,9 +53,6 @@ jobs:
             exit 1
           fi
 
-      - name: Fetch the inference runtime (no model weights)
-        run: bash tools/fetch-llama.sh
-
       - name: Check signing secrets
         env:
           KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}

@@ -11,13 +11,12 @@ public final class ModelDownloadStatusTest {
         assertEquals("5.0 / 10.0 MB", status.megabytes());
         assertEquals("tinyasr-english.tzf", ModelDownloads.SPEECH);
         assertEquals("tinyasr-vad.onnx", ModelDownloads.VAD);
-        assertEquals("lfm3-q4-k-m-3793e1e6.gguf", ModelDownloads.LFM);
     }
 
     @Test public void clampsInvalidProgress() {
-        assertEquals(1f, new ModelDownloads.Status(ModelDownloads.Model.SMART,
+        assertEquals(1f, new ModelDownloads.Status(ModelDownloads.Model.DICTATION,
             ModelDownloads.State.READY, "Installed", 200, 100).progress(), .0001f);
-        assertEquals(0f, new ModelDownloads.Status(ModelDownloads.Model.SMART,
+        assertEquals(0f, new ModelDownloads.Status(ModelDownloads.Model.DICTATION,
             ModelDownloads.State.MISSING, "Missing", -100, 0).progress(), .0001f);
     }
 }
