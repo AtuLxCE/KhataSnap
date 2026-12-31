@@ -38,7 +38,6 @@ import android.view.WindowManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.animation.PathInterpolator;
 import android.widget.ArrayAdapter;
-import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -98,7 +97,7 @@ public final class MainActivity extends Activity {
     private boolean modelRefreshRunning;
     private boolean smartParsing;
 
-    private record ModelRow(TextView status, Button action) {}
+    private record ModelRow(TextView status, LinearLayout action, TextView caption) {}
     private final ExecutorService images = Executors.newSingleThreadExecutor();
     private Tab tab = Tab.HOME;
     private Speech speech = Speech.IDLE;
@@ -112,6 +111,7 @@ public final class MainActivity extends Activity {
     private FrameLayout pageHost;
     private ValueAnimator pageMotion;
     private Dialog qrDialog;
+    private Dialog settingsDialog;
     private final int[] tabOffsets = new int[Tab.values().length];
     private GlassTabs glassTabs;
     private Appearance appearance;
@@ -193,6 +193,7 @@ public final class MainActivity extends Activity {
     @Override protected void onDestroy() {
         if (pageMotion != null) pageMotion.cancel();
         if (qrDialog != null) qrDialog.dismiss();
+        if (settingsDialog != null) settingsDialog.dismiss();
         voice.close();
         smartWork.execute(smartEngine::close);
         smartWork.shutdown();
@@ -223,8 +224,10 @@ public final class MainActivity extends Activity {
         appHeader = header;
         header.setVisibility(tab == Tab.HOME ? View.VISIBLE : View.GONE);
         header.setPadding(dp(24), dp(16), dp(16), 0);
-        LinearLayout logo = iconBox("logo", colors.ink(), colors.page(), 36);
-        header.addView(logo);
+        ImageView logo = new ImageView(this);
+        logo.setImageResource(R.drawable.ic_paisa);
+        logo.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        header.addView(logo, new LinearLayout.LayoutParams(dp(36), dp(36)));
         TextView title = text(getString(R.string.app_name), 18, colors.ink(), true);
         LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(0, -2, 1);
         titleParams.leftMargin = dp(10);
@@ -975,52 +978,88 @@ public final class MainActivity extends Activity {
     }
 
     private void settings() {
-        LinearLayout body = column();
-        body.setPadding(dp(20), dp(8), dp(20), dp(20));
-        AlertDialog settings = new AlertDialog.Builder(this).setTitle("Settings")
-            .setView(body).setPositiveButton("Done", null).create();
+        Dialog dialog = new Dialog(this);
+        LinearLayout body = settingsPanel(dialog, "Settings");
         String theme = appearance.label;
         if (appearance == Appearance.SYSTEM) theme += " · currently " + (colors.isDark() ? "Dark" : "Light");
         place(body, settingsItem("Theme", theme, "theme", () -> {
-            settings.dismiss();
+            dialog.dismiss();
             themeSettings();
-        }), 0);
+        }), 16);
         place(body, settingsItem("Offline models", "Download or remove dictation and smart parsing", "down", () -> {
-            settings.dismiss();
+            dialog.dismiss();
             modelSettings();
-        }), 12);
-        if (dictationReady) {
-            place(body, settingsItem("Voice feedback", "Review or clear learned corrections", "mic", () -> {
-                settings.dismiss();
-                voiceFeedback();
-            }), 12);
-        }
-        settings.show();
+        }), 8);
+        place(body, settingsItem("Voice feedback", "Review or clear learned corrections", "mic", () -> {
+            dialog.dismiss();
+            voiceFeedback();
+        }), 8);
+        place(body, action("Done", null, colors.ink(), colors.page(), dialog::dismiss), 16);
+        showSettingsPanel(dialog, null);
     }
 
     private void modelSettings() {
-        LinearLayout body = column();
-        body.setPadding(dp(20), dp(8), dp(20), 0);
+        Dialog dialog = new Dialog(this);
+        LinearLayout body = settingsPanel(dialog, "Offline models");
         add(body, "A connection is needed for downloads. Voice and smart entry work offline once installed.",
-            14, colors.muted(), false, 0);
+            14, colors.muted(), false, 12);
         modelRows.clear();
         for (ModelDownloads.Model model : ModelDownloads.Model.values()) {
-            add(body, model.label, 18, colors.ink(), true, 16);
-            add(body, model.sizeLabel, 14, colors.muted(), false, 4);
-            TextView status = add(body, "Checking…", 14, colors.muted(), false, 6);
-            Button action = new Button(this);
-            action.setAllCaps(false);
-            action.setVisibility(View.GONE);
-            body.addView(action);
-            modelRows.put(model, new ModelRow(status, action));
+            LinearLayout card = panel(colors.surface(), 16, 16);
+            add(card, model.label, 18, colors.ink(), true, 0);
+            add(card, model.sizeLabel, 14, colors.muted(), false, 4);
+            TextView status = add(card, "Checking…", 14, colors.muted(), false, 8);
+            status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            LinearLayout button = action("Checking…", null, colors.ink(), colors.page(), () -> {});
+            TextView caption = (TextView) button.getChildAt(0);
+            button.setVisibility(View.GONE);
+            place(card, button, 12);
+            place(body, card, 12);
+            modelRows.put(model, new ModelRow(status, button, caption));
         }
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(body);
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Offline models")
-            .setView(scroll).setPositiveButton("Done", null).create();
-        dialog.setOnDismissListener(ignored -> modelRows.clear());
-        dialog.show();
+        place(body, action("Done", null, colors.ink(), colors.page(), dialog::dismiss), 16);
+        showSettingsPanel(dialog, modelRows::clear);
         refreshModels();
+    }
+
+    private LinearLayout settingsPanel(Dialog dialog, String title) {
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        dialog.setTitle(title);
+        LinearLayout body = column();
+        body.setPadding(dp(20), dp(20), dp(20), dp(20));
+        TextView heading = add(body, title, 26, colors.ink(), true, 0);
+        ViewCompat.setAccessibilityHeading(heading, true);
+        ScrollView scroll = new ScrollView(this);
+        GradientDrawable background = shape(colors.page(), 24);
+        background.setStroke(dp(1), colors.border());
+        scroll.setBackground(background);
+        scroll.setClipToOutline(true);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.addView(body);
+        dialog.setContentView(scroll);
+        return body;
+    }
+
+    private void showSettingsPanel(Dialog dialog, Runnable onDismiss) {
+        if (settingsDialog != null) settingsDialog.dismiss();
+        settingsDialog = dialog;
+        dialog.setOnDismissListener(ignored -> {
+            if (settingsDialog == dialog) settingsDialog = null;
+            if (onDismiss != null) onDismiss.run();
+        });
+        dialog.setCanceledOnTouchOutside(true);
+        dialog.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        dialog.show();
+        sizeSettingsPanel(dialog);
+    }
+
+    private void sizeSettingsPanel(Dialog dialog) {
+        int width = dp(Math.min(420, getResources().getConfiguration().screenWidthDp - 32));
+        int maxHeight = dp(Math.max(120, getResources().getConfiguration().screenHeightDp - 80));
+        View content = dialog.findViewById(android.R.id.content);
+        content.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(maxHeight, View.MeasureSpec.AT_MOST));
+        dialog.getWindow().setLayout(width, Math.min(content.getMeasuredHeight(), maxHeight));
     }
 
     private void refreshModels() {
@@ -1054,9 +1093,10 @@ public final class MainActivity extends Activity {
         ModelRow row = modelRows.get(status.model());
         if (row == null) return;
         row.status().setText(status.detail());
-        Button button = row.action();
+        LinearLayout button = row.action();
         button.setVisibility(status.state() == ModelDownloads.State.VERIFYING ? View.GONE : View.VISIBLE);
         button.setEnabled(true);
+        button.setAlpha(1f);
         String label = switch (status.state()) {
             case MISSING -> "Download";
             case DOWNLOADING -> "Cancel download";
@@ -1064,7 +1104,12 @@ public final class MainActivity extends Activity {
             case READY -> "Remove";
             case FAILED -> "Retry";
         };
-        button.setText(label);
+        row.caption().setText(label);
+        button.post(() -> {
+            if (settingsDialog != null && modelRows.get(status.model()) == row) {
+                sizeSettingsPanel(settingsDialog);
+            }
+        });
         button.setContentDescription(label + " " + status.model().label);
         button.setOnClickListener(view -> {
             if (status.state() == ModelDownloads.State.READY) {
@@ -1073,16 +1118,34 @@ public final class MainActivity extends Activity {
                     toast("Finish the current entry before removing the model.");
                     return;
                 }
-                confirm("Remove " + status.model().label.toLowerCase(Locale.ROOT) + " model?", "Remove",
-                    () -> models.remove(status.model(), () -> runOnUiThread(this::refreshModels)));
+                modelRemoval(status.model());
             } else if (status.state() == ModelDownloads.State.DOWNLOADING) {
                 button.setEnabled(false);
+                button.setAlpha(.55f);
                 models.remove(status.model(), () -> runOnUiThread(this::refreshModels));
             } else {
                 button.setEnabled(false);
+                button.setAlpha(.55f);
                 models.download(status.model(), () -> runOnUiThread(this::refreshModels));
             }
         });
+    }
+
+    private void modelRemoval(ModelDownloads.Model model) {
+        Dialog dialog = new Dialog(this);
+        LinearLayout body = settingsPanel(dialog, "Remove " + model.label.toLowerCase(Locale.ROOT) + "?");
+        add(body, "You can download this model again later. Your saved entries will stay on this device.",
+            15, colors.muted(), false, 12);
+        place(body, action("Remove", null, colors.expenseTint(), colors.expense(), () -> {
+            dialog.dismiss();
+            modelSettings();
+            models.remove(model, () -> runOnUiThread(this::refreshModels));
+        }), 16);
+        place(body, action("Cancel", null, colors.ink(), colors.page(), () -> {
+            dialog.dismiss();
+            modelSettings();
+        }), 8);
+        showSettingsPanel(dialog, null);
     }
 
     private LinearLayout settingsItem(String title, String summary, String icon, Runnable click) {
@@ -1104,38 +1167,81 @@ public final class MainActivity extends Activity {
     }
 
     private void themeSettings() {
-        Appearance[] options = Appearance.values();
-        String[] labels = java.util.Arrays.stream(options).map(option -> option.label).toArray(String[]::new);
-        new AlertDialog.Builder(this).setTitle("Theme")
-            .setSingleChoiceItems(labels, appearance.ordinal(), (dialog, index) -> {
-                Appearance selected = options[index];
+        Dialog dialog = new Dialog(this);
+        LinearLayout body = settingsPanel(dialog, "Theme");
+        add(body, "Choose how KhataSnap looks on this device.", 15, colors.muted(), false, 12);
+        for (Appearance option : Appearance.values()) {
+            boolean selected = option == appearance;
+            LinearLayout choice = row();
+            choice.setPadding(dp(16), dp(14), dp(16), dp(14));
+            choice.setMinimumHeight(dp(64));
+            choice.setBackground(tappable(selected ? colors.tint() : colors.surface(), 16));
+            LinearLayout words = column();
+            add(words, option.label, 17, colors.ink(), true, 0);
+            String summary = switch (option) {
+                case LIGHT -> "Warm, light surfaces";
+                case DARK -> "True black, easy on the eyes";
+                case SYSTEM -> "Follow your device appearance";
+            };
+            add(words, summary, 13, colors.muted(), false, 4);
+            choice.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
+            choice.addView(new Mark(this, selected ? "check" : "theme",
+                selected ? colors.accent() : colors.muted()), new LinearLayout.LayoutParams(dp(24), dp(24)));
+            choice.setSelected(selected);
+            choice.setFocusable(true);
+            choice.setContentDescription(option.label + ", " + summary + (selected ? ", selected" : ""));
+            choice.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+                @Override public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfo info) {
+                    super.onInitializeAccessibilityNodeInfo(host, info);
+                    info.setClassName(RadioButton.class.getName());
+                    info.setCheckable(true);
+                    info.setChecked(selected);
+                }
+            });
+            choice.setOnClickListener(view -> {
                 dialog.dismiss();
-                if (selected != appearance) {
+                if (option != appearance) {
                     getSharedPreferences(APPEARANCE_PREFS, MODE_PRIVATE)
-                        .edit().putString(THEME_KEY, selected.name()).apply();
+                        .edit().putString(THEME_KEY, option.name()).apply();
                     recreate();
                 }
-            })
-            .setPositiveButton("Done", null)
-            .show();
+            });
+            place(body, choice, 8);
+        }
+        place(body, action("Done", null, colors.ink(), colors.page(), dialog::dismiss), 16);
+        showSettingsPanel(dialog, null);
     }
 
     private void voiceFeedback() {
+        Dialog dialog = new Dialog(this);
+        LinearLayout body = settingsPanel(dialog, "Voice feedback");
         int learned = store.preferences().size();
         int words = store.corrections().size();
-        new AlertDialog.Builder(this).setTitle("Voice feedback")
-            .setMessage(learned + (learned == 1 ? " phrase learned" : " phrases learned")
-                + " · " + words + (words == 1 ? " word corrected" : " words corrected")
-                + "\n\nReview feedback improves type, category, and spelling suggestions on this device. "
-                + "You can optionally teach a single corrected word during voice review. "
-                + "Voice recordings are processed on this device and discarded.")
-            .setPositiveButton("Done", null)
-            .setNeutralButton("Clear feedback", (dialog, button) -> confirm("Clear learned suggestions?",
-                "Clear", () -> {
-                    store.clearPreferences();
-                    toast("Voice feedback cleared");
-                }))
-            .show();
+        add(body, learned + (learned == 1 ? " phrase learned" : " phrases learned")
+            + " · " + words + (words == 1 ? " word corrected" : " words corrected"),
+            16, colors.ink(), true, 16);
+        add(body, "Review feedback improves type, category, and spelling suggestions on this device.",
+            15, colors.muted(), false, 8);
+        add(body, "You can teach a corrected word during voice review. "
+            + "Voice recordings are processed on this device and discarded.", 15, colors.muted(), false, 8);
+        place(body, action("Clear feedback", null, colors.expenseTint(), colors.expense(),
+            this::clearVoiceFeedback), 16);
+        place(body, action("Done", null, colors.ink(), colors.page(), dialog::dismiss), 8);
+        showSettingsPanel(dialog, null);
+    }
+
+    private void clearVoiceFeedback() {
+        Dialog dialog = new Dialog(this);
+        LinearLayout body = settingsPanel(dialog, "Clear learned suggestions?");
+        add(body, "This clears learned phrases and spelling corrections, not your saved entries.",
+            15, colors.muted(), false, 12);
+        place(body, action("Clear", null, colors.expenseTint(), colors.expense(), () -> {
+            store.clearPreferences();
+            dialog.dismiss();
+            toast("Voice feedback cleared");
+        }), 16);
+        place(body, action("Cancel", null, colors.ink(), colors.page(), dialog::dismiss), 8);
+        showSettingsPanel(dialog, null);
     }
 
     private void handleShare(Intent intent) {
