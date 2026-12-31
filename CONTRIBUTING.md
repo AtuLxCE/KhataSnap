@@ -19,10 +19,11 @@ Point Gradle at your Android SDK with `ANDROID_HOME` or a local `local.propertie
 git clone https://github.com/<your-username>/KhataSnap.git
 cd KhataSnap
 ./tools/fetch-model.sh
-./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
+./gradlew :app:assembleManualDebug :app:assembleVoiceDebug \
+  :app:testManualDebugUnitTest :app:testVoiceDebugUnitTest :app:lintManualDebug :app:lintVoiceDebug
 ```
 
-`./tools/fetch-model.sh` downloads the checksum-verified speech models. Model files are not stored in Git. The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
+`./tools/fetch-model.sh` downloads the checksum-verified speech models for Voice and Smart. Build Smart with `bash tools/fetch-smart-model.sh` followed by `./gradlew :app:assembleSmartDebug :app:testSmartDebugUnitTest :app:lintSmartDebug`. Model files are not stored in Git. Find APKs under `app/build/outputs/apk/<edition>/debug/`.
 
 ## Project constraints
 
@@ -51,7 +52,19 @@ Avoid new dependencies unless they are necessary and license-compatible. The app
 Run the same checks as CI before opening a pull request:
 
 ```sh
-./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
+./gradlew :app:assembleManualDebug :app:assembleVoiceDebug \
+  :app:testManualDebugUnitTest :app:testVoiceDebugUnitTest :app:lintManualDebug :app:lintVoiceDebug
+```
+
+To run the 30-prompt LFM3 evaluation with the exact native parser used by the app, fetch the models and build the host runner with CMake and a host C++17 compiler:
+
+```sh
+cmake -S app/src/main/cpp -B build/smart-host -DCMAKE_BUILD_TYPE=Release \
+  -DKHATASNAP_VOICE=OFF -DKHATASNAP_SMART=ON
+cmake --build build/smart-host --parallel
+KHATASNAP_SMART_TEST_RUNNER="$PWD/build/smart-host/paisa_smart" \
+KHATASNAP_SMART_TEST_MODEL="$PWD/app/src/smart/assets/lfm3.gguf" \
+  ./gradlew :app:testSmartDebugUnitTest
 ```
 
 Add unit tests for parser, storage, or formatting changes. For UI changes, include a short manual smoke test in the pull request description, for example:
@@ -83,7 +96,7 @@ Maintainers publish releases from Git tags:
 
 1. Update `versionCode` (increment it) and `versionName` in `app/build.gradle` and commit the change.
 2. Create and push a tag matching the version name, for example `v0.3.0`.
-3. `.github/workflows/release.yml` verifies that the tag matches `versionName`, runs release tests and lint, builds the signed APK and AAB, and publishes a GitHub Release with both artifacts.
+3. `.github/workflows/release.yml` verifies that the tag matches `versionName`, runs release tests and lint, and publishes signed APKs and AABs for all three editions.
 
 The release workflow requires these repository secrets:
 

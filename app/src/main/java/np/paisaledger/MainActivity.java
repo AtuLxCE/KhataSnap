@@ -84,6 +84,8 @@ public final class MainActivity extends Activity {
 
     private LedgerStore store;
     private VoiceEngine voice;
+    private SmartEngine smartEngine;
+    private ExecutorService smartWork;
     private final ExecutorService images = Executors.newSingleThreadExecutor();
     private Tab tab = Tab.HOME;
     private Speech speech = Speech.IDLE;
@@ -124,7 +126,11 @@ public final class MainActivity extends Activity {
         strongFont = android.os.Build.VERSION.SDK_INT >= 28
             ? Typeface.create(regularFont, 600, false) : Typeface.create(regularFont, Typeface.BOLD);
         store = new LedgerStore(this);
-        voice = new VoiceEngine(this);
+        if (BuildConfig.HAS_VOICE) voice = new VoiceEngine(this);
+        if (BuildConfig.HAS_SMART_PARSER) {
+            smartEngine = new SmartEngine(this);
+            smartWork = Executors.newSingleThreadExecutor();
+        }
         if (state != null) {
             tab = Tab.valueOf(state.getString("tab", Tab.HOME.name()));
             month = YearMonth.parse(state.getString("month", month.toString()));
@@ -136,7 +142,7 @@ public final class MainActivity extends Activity {
                 Math.min(offsets.length, tabOffsets.length));
         }
         render();
-        voice.warmUp();
+        if (voice != null) voice.warmUp();
         if (state == null) handleShare(getIntent());
     }
 
@@ -171,7 +177,11 @@ public final class MainActivity extends Activity {
     @Override protected void onDestroy() {
         if (pageMotion != null) pageMotion.cancel();
         if (qrDialog != null) qrDialog.dismiss();
-        voice.close();
+        if (voice != null) voice.close();
+        if (smartWork != null) {
+            smartWork.execute(smartEngine::close);
+            smartWork.shutdown();
+        }
         images.shutdown();
         if (pendingQr != null) pendingQr.delete();
         store.close();
@@ -298,6 +308,28 @@ public final class MainActivity extends Activity {
         long expense = total(records, Kind.EXPENSE);
         place(content, balanceCard(current, income, expense), 0);
 
+        if (BuildConfig.HAS_VOICE) voiceActions();
+        else place(content, action("Add entry", "plus", colors.ink(), colors.page(),
+            () -> entryEditor(null, null)), 24);
+        if (BuildConfig.HAS_SMART_PARSER) {
+            place(content, action("Describe an entry", "edit", colors.surface(), colors.ink(),
+                this::smartTextEntry), 12);
+        }
+        List<LedgerStore.Entry> recent = store.entries(null, null, 4);
+        heading(content, "Recent activity", recent.isEmpty() ? null : "See all",
+            () -> selectTab(Tab.ACTIVITY), 40);
+        if (recent.isEmpty()) {
+            empty(content, "activity", "No entries yet", BuildConfig.HAS_VOICE
+                ? "Record or enter your first transaction." : "Enter your first transaction.");
+        } else {
+            for (LedgerStore.Entry entry : recent) {
+                place(content, entryCard(entry), 0);
+                rule(content, 0);
+            }
+        }
+    }
+
+    private void voiceActions() {
         String label = switch (speech) {
             case IDLE -> "Speak to add entry";
             case RECORDING -> "Stop recording";
@@ -327,17 +359,6 @@ public final class MainActivity extends Activity {
             String status = speech == Speech.RECORDING ? "Listening. Tap Stop recording when you’re done." : voiceStatus;
             TextView voiceMessage = add(content, status, 13, colors.muted(), false, 8);
             voiceMessage.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        }
-        List<LedgerStore.Entry> recent = store.entries(null, null, 4);
-        heading(content, "Recent activity", recent.isEmpty() ? null : "See all",
-            () -> selectTab(Tab.ACTIVITY), 40);
-        if (recent.isEmpty()) {
-            empty(content, "activity", "No entries yet", "Record or enter your first transaction.");
-        } else {
-            for (LedgerStore.Entry entry : recent) {
-                place(content, entryCard(entry), 0);
-                rule(content, 0);
-            }
         }
     }
 
@@ -680,7 +701,9 @@ public final class MainActivity extends Activity {
                 speech = Speech.IDLE;
                 if (foreground) {
                     render();
-                    entryEditor(null, TransactionParser.correctTranscript(transcript, store.corrections()));
+                    String corrected = TransactionParser.correctTranscript(transcript, store.corrections());
+                    if (BuildConfig.HAS_SMART_PARSER) parseSmartEntry(corrected);
+                    else entryEditor(null, corrected);
                 } else {
                     voiceStatus = "Recording ended while the app was in the background.";
                     if (tab == Tab.HOME) render();
@@ -704,10 +727,76 @@ public final class MainActivity extends Activity {
     }
 
     private void entryEditor(LedgerStore.Entry existing, String transcript) {
+        entryEditor(existing, transcript, null, null, null);
+    }
+
+    private void smartTextEntry() {
+        LinearLayout body = column();
+        body.setPadding(dp(21), dp(8), dp(21), 0);
+        EditText entry = field("e.g. Paid 3 bus fares at NPR 75 each yesterday", "",
+            InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE, 500);
+        entry.setMinLines(3);
+        body.addView(entry);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Describe an entry")
+            .setView(body).setNegativeButton("Cancel", null).setPositiveButton("Review", null).create();
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            String description = entry.getText().toString().trim();
+            if (description.isEmpty()) {
+                entry.setError("Enter a transaction description.");
+                return;
+            }
+            dialog.dismiss();
+            parseSmartEntry(description);
+        });
+    }
+
+    private void parseSmartEntry(String description) {
+        AlertDialog progress = new AlertDialog.Builder(this).setTitle("Reading entry on this device")
+            .setMessage("The first review may take longer while the model loads.")
+            .setNegativeButton("Cancel", null).show();
+        LocalDate today = LocalDate.now(NEPAL);
+        smartWork.execute(() -> {
+            List<SmartParser.Suggestion> suggestions;
+            boolean failed;
+            try {
+                suggestions = smartEngine.parse(description, today);
+                failed = false;
+            } catch (Exception | LinkageError error) {
+                suggestions = List.of();
+                failed = true;
+            }
+            List<SmartParser.Suggestion> result = suggestions;
+            boolean parseFailed = failed;
+            runOnUiThread(() -> {
+                if (!progress.isShowing() || isDestroyed()) return;
+                progress.dismiss();
+                if (!foreground) return;
+                if (result.isEmpty()) {
+                    new AlertDialog.Builder(this).setTitle("No entry to review")
+                        .setMessage(parseFailed ? "KhataSnap could not prepare a review. You can still enter the details manually."
+                            : "Try describing a completed transaction with an amount in NPR.")
+                        .setNegativeButton("Close", null)
+                        .setPositiveButton("Enter manually", (dialog, button) ->
+                            entryEditor(null, null, null, description, null)).show();
+                } else reviewSmartEntries(description, result, 0);
+            });
+        });
+    }
+
+    private void reviewSmartEntries(String description, List<SmartParser.Suggestion> entries, int index) {
+        if (index == entries.size()) return;
+        entryEditor(null, null, entries.get(index), description,
+            () -> reviewSmartEntries(description, entries, index + 1));
+    }
+
+    private void entryEditor(LedgerStore.Entry existing, String transcript, SmartParser.Suggestion smart,
+                             String description, Runnable onSaved) {
         boolean fromVoice = transcript != null;
         boolean editing = existing != null;
         List<TransactionParser.Preference> preferences = fromVoice ? store.preferences() : List.of();
-        TransactionParser.Draft parsed = fromVoice ? TransactionParser.parse(transcript, preferences)
+        TransactionParser.Draft parsed = smart != null ? smart.draft()
+            : fromVoice ? TransactionParser.parse(transcript, preferences)
             : editing ? new TransactionParser.Draft(existing.paisa(), existing.kind(), existing.category())
             : new TransactionParser.Draft(null, Kind.EXPENSE, Category.OTHER);
 
@@ -738,7 +827,7 @@ public final class MainActivity extends Activity {
         });
 
         add(form, "Date", 13, colors.ink(), true, 11);
-        LocalDate[] day = {editing ? LocalDate.parse(existing.day()) : LocalDate.now(NEPAL)};
+        LocalDate[] day = {editing ? LocalDate.parse(existing.day()) : smart != null ? smart.date() : LocalDate.now(NEPAL)};
         TextView date = text(day[0].format(DAY), 16, colors.accent(), true);
         date.setGravity(Gravity.CENTER_VERTICAL);
         date.setMinHeight(dp(45));
@@ -750,7 +839,7 @@ public final class MainActivity extends Activity {
         form.addView(date);
 
         add(form, fromVoice ? "Transcript / note" : "Note", 13, colors.ink(), true, 8);
-        String oldNote = editing ? existing.note() : fromVoice ? transcript : "";
+        String oldNote = editing ? existing.note() : fromVoice ? transcript : description != null ? description : "";
         EditText note = field("Optional", oldNote, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE, 500);
         note.setMaxLines(3);
         form.addView(note);
@@ -784,7 +873,8 @@ public final class MainActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         scroll.addView(form);
         AlertDialog.Builder builder = new AlertDialog.Builder(this)
-            .setTitle(editing ? "Edit entry" : fromVoice ? "Review voice entry" : "Add entry")
+            .setTitle(editing ? "Edit entry" : smart != null ? "Review suggested entry"
+                : fromVoice ? "Review voice entry" : "Add entry")
             .setView(scroll)
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Save", null);
@@ -822,6 +912,7 @@ public final class MainActivity extends Activity {
                 dialog.dismiss();
                 render();
                 toast(key.isEmpty() && correction == null ? "Entry saved" : "Entry saved and feedback remembered");
+                if (onSaved != null) onSaved.run();
             } catch (RuntimeException error) {
                 toast("Could not save the entry. Try again.");
             }
@@ -872,10 +963,12 @@ public final class MainActivity extends Activity {
             settings.dismiss();
             themeSettings();
         }), 0);
-        place(body, settingsItem("Voice feedback", "Review or clear learned corrections", "mic", () -> {
-            settings.dismiss();
-            voiceFeedback();
-        }), 12);
+        if (BuildConfig.HAS_VOICE && !BuildConfig.HAS_SMART_PARSER) {
+            place(body, settingsItem("Voice feedback", "Review or clear learned corrections", "mic", () -> {
+                settings.dismiss();
+                voiceFeedback();
+            }), 12);
+        }
         settings.show();
     }
 
