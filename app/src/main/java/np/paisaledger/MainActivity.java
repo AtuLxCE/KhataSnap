@@ -97,7 +97,7 @@ public final class MainActivity extends Activity {
     private boolean modelRefreshRunning;
     private boolean smartParsing;
 
-    private record ModelRow(TextView status, LinearLayout action, TextView caption) {}
+    private record ModelRow(TextView status, TextView transferred, ModelDownloadControl action) {}
     private final ExecutorService images = Executors.newSingleThreadExecutor();
     private Tab tab = Tab.HOME;
     private Speech speech = Speech.IDLE;
@@ -1006,16 +1006,21 @@ public final class MainActivity extends Activity {
         modelRows.clear();
         for (ModelDownloads.Model model : ModelDownloads.Model.values()) {
             LinearLayout card = panel(colors.surface(), 16, 16);
-            add(card, model.label, 18, colors.ink(), true, 0);
-            add(card, model.sizeLabel, 14, colors.muted(), false, 4);
+            LinearLayout header = row();
+            LinearLayout words = column();
+            words.setPadding(0, 0, dp(12), 0);
+            add(words, model.label, 18, colors.ink(), true, 0);
+            add(words, model.sizeLabel, 14, colors.muted(), false, 4);
+            header.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
+            ModelDownloadControl button = new ModelDownloadControl(this, colors);
+            button.setVisibility(View.INVISIBLE);
+            header.addView(button, new LinearLayout.LayoutParams(dp(48), dp(48)));
+            card.addView(header);
             TextView status = add(card, "Checking…", 14, colors.muted(), false, 8);
             status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-            LinearLayout button = action("Checking…", null, colors.ink(), colors.page(), () -> {});
-            TextView caption = (TextView) button.getChildAt(0);
-            button.setVisibility(View.GONE);
-            place(card, button, 12);
+            TextView transferred = add(card, "", 14, colors.ink(), true, 4);
             place(body, card, 12);
-            modelRows.put(model, new ModelRow(status, button, caption));
+            modelRows.put(model, new ModelRow(status, transferred, button));
         }
         place(body, action("Done", null, colors.ink(), colors.page(), dialog::dismiss), 16);
         showSettingsPanel(dialog, modelRows::clear);
@@ -1093,10 +1098,10 @@ public final class MainActivity extends Activity {
         ModelRow row = modelRows.get(status.model());
         if (row == null) return;
         row.status().setText(status.detail());
-        LinearLayout button = row.action();
-        button.setVisibility(status.state() == ModelDownloads.State.VERIFYING ? View.GONE : View.VISIBLE);
-        button.setEnabled(true);
-        button.setAlpha(1f);
+        row.transferred().setText(status.megabytes());
+        ModelDownloadControl button = row.action();
+        button.setVisibility(View.VISIBLE);
+        button.update(status);
         String label = switch (status.state()) {
             case MISSING -> "Download";
             case DOWNLOADING -> "Cancel download";
@@ -1104,13 +1109,13 @@ public final class MainActivity extends Activity {
             case READY -> "Remove";
             case FAILED -> "Retry";
         };
-        row.caption().setText(label);
         button.post(() -> {
             if (settingsDialog != null && modelRows.get(status.model()) == row) {
                 sizeSettingsPanel(settingsDialog);
             }
         });
-        button.setContentDescription(label + " " + status.model().label);
+        button.setContentDescription(label + " " + status.model().label + ", " + status.megabytes());
+        button.setTooltipText(label + " " + status.model().label);
         button.setOnClickListener(view -> {
             if (status.state() == ModelDownloads.State.READY) {
                 if ((status.model() == ModelDownloads.Model.DICTATION && speech != Speech.IDLE)

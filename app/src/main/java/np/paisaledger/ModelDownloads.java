@@ -12,6 +12,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
@@ -49,10 +50,30 @@ final class ModelDownloads {
             this.sizeLabel = sizeLabel;
             this.parts = parts;
         }
+
+        long downloadBytes() {
+            long total = 0;
+            for (Part part : parts) total += part.downloadBytes;
+            return total;
+        }
     }
 
     enum State { MISSING, DOWNLOADING, VERIFYING, READY, FAILED }
-    record Status(Model model, State state, String detail) {}
+    record Status(Model model, State state, String detail, long downloadedBytes, long totalBytes) {
+        Status {
+            totalBytes = Math.max(0, totalBytes);
+            downloadedBytes = Math.max(0, Math.min(downloadedBytes, totalBytes));
+        }
+
+        float progress() {
+            return totalBytes == 0 ? 0f : (float) (downloadedBytes / (double) totalBytes);
+        }
+
+        String megabytes() {
+            return String.format(Locale.ROOT, "%.1f / %.1f MB", downloadedBytes / 1_000_000d,
+                totalBytes / 1_000_000d);
+        }
+    }
     private record Transfer(int state, long bytes) {}
 
     private final Context context;
@@ -159,7 +180,8 @@ final class ModelDownloads {
                 Transfer transfer = transfer(id);
                 switch (transfer.state) {
                     case DownloadManager.STATUS_SUCCESSFUL -> {
-                        verifying.accept(new Status(model, State.VERIFYING, "Checking model files…"));
+                        verifying.accept(new Status(model, State.VERIFYING, "Checking model files…",
+                            downloaded + part.downloadBytes, model.downloadBytes()));
                         try (var input = new ParcelFileDescriptor.AutoCloseInputStream(manager.openDownloadedFile(id))) {
                             ModelFiles.install(input, file(context, part.name).toPath(), part.gzip, part.bytes, part.sha256);
                         }
@@ -183,16 +205,15 @@ final class ModelDownloads {
             if (preferences.getBoolean(requestKey(model), false)) {
                 preferences.edit().remove(requestKey(model)).commit();
             }
-            return new Status(model, State.READY, "Installed · works offline");
+            return new Status(model, State.READY, "Installed · works offline", total, total);
         }
         if (active) {
-            int percent = (int) (downloaded * 100 / total);
             return new Status(model, State.DOWNLOADING,
-                waiting ? "Waiting for a connection · " + percent + "%" : "Downloading · " + percent + "%");
+                waiting ? "Waiting for a connection" : "Downloading", downloaded, total);
         }
         String error = preferences.getString(errorKey(model), null);
         return new Status(model, error == null ? State.MISSING : State.FAILED,
-            error == null ? "Available to download" : error);
+            error == null ? "Available to download" : error, downloaded, total);
     }
 
     private void queueMissingParts(Model model, File staging) throws IOException {
@@ -241,7 +262,7 @@ final class ModelDownloads {
     private Status fail(Model model, String message) {
         dropTransfers(model);
         preferences.edit().remove(requestKey(model)).putString(errorKey(model), message).commit();
-        return new Status(model, State.FAILED, message);
+        return new Status(model, State.FAILED, message, 0, model.downloadBytes());
     }
 
     private boolean hasTransfers(Model model) {

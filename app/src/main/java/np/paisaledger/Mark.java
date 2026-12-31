@@ -80,6 +80,11 @@ final class Mark extends View {
                 line(canvas, 12, 4, 12, 20);
                 line(canvas, 6, 14, 12, 20, 18, 14);
             }
+            case "download" -> {
+                line(canvas, 12, 3, 12, 15);
+                line(canvas, 7, 10, 12, 15, 17, 10);
+                line(canvas, 4, 16, 4, 21, 20, 21, 20, 16);
+            }
             case "up" -> {
                 line(canvas, 12, 20, 12, 4);
                 line(canvas, 6, 10, 12, 4, 18, 10);
