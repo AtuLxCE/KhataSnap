@@ -152,7 +152,7 @@ public final class MainActivity extends Activity {
         header.setPadding(dp(20), dp(10), dp(20), dp(10));
         LinearLayout logo = iconBox("logo", LIME, DARK, 40);
         header.addView(logo);
-        TextView title = text("Paisa Ledger", 21, INK, true);
+        TextView title = text(getString(R.string.app_name), 21, INK, true);
         LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(0, -2, 1);
         titleParams.leftMargin = dp(10);
         header.addView(title, titleParams);

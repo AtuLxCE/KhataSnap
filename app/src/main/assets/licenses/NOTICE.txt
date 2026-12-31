@@ -1,4 +1,4 @@
-Paisa Ledger uses whisper.cpp v1.8.3 under the MIT license.
+Khatas Snap uses whisper.cpp v1.8.3 under the MIT license.
 https://github.com/ggml-org/whisper.cpp/tree/v1.8.3
 
 The bundled Q4 model is Anurag9817's GGML conversion of Dragneel's

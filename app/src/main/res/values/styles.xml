@@ -1,5 +1,5 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
-    <string name="app_name">Paisa Ledger</string>
+    <string name="app_name">Khatas Snap</string>
     <string name="remember_suggestions">Remember changes to type or category on this device</string>
     <string name="remember_word">Remember this word correction on this device</string>
     <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
