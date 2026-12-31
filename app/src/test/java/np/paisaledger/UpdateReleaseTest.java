@@ -36,6 +36,16 @@ public final class UpdateReleaseTest {
         assertThrows(JSONException.class, () -> UpdateRelease.parse(entry, TAG, 7));
     }
 
+    @Test public void selectsSmallSingleAppUpdatesForTheOriginalPackage() throws JSONException {
+        JSONObject entry = new JSONObject().put("versionCode", 11).put("apk", "KhataSnap-v0.5.1.apk")
+            .put("size", 5_000_000L).put("sha256", SHA);
+        JSONObject manifest = new JSONObject().put("schemaVersion", 1)
+            .put("editions", new JSONObject().put("np.paisaledger", entry));
+        var update = UpdateRelease.select(manifest, "v0.5.1", "np.paisaledger", 10);
+        assertEquals("KhataSnap-v0.5.1.apk", update.apk());
+        assertEquals(11, update.versionCode());
+    }
+
     private static JSONObject edition(String edition, long version) throws JSONException {
         return new JSONObject().put("versionCode", version).put("apk", "KhataSnap-" + TAG + "-" + edition + ".apk")
             .put("size", 100L).put("sha256", SHA);

@@ -20,7 +20,7 @@ record UpdateRelease(String tag, String apk, long versionCode, long size, String
         long size = entry.getLong("size");
         String sha256 = entry.getString("sha256");
         if (!tag.matches("v[0-9][A-Za-z0-9._-]*")
-            || !apk.matches("KhataSnap-" + java.util.regex.Pattern.quote(tag) + "-(manual|voice|smart)\\.apk")
+            || !apk.matches("KhataSnap-" + java.util.regex.Pattern.quote(tag) + "(?:-(manual|voice|smart))?\\.apk")
             || size <= 0 || !sha256.matches("[a-f0-9]{64}")) {
             throw new JSONException("Invalid update metadata");
         }

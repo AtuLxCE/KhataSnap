@@ -23,6 +23,8 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
 import android.text.InputFilter;
 import android.text.InputType;
@@ -93,6 +95,15 @@ public final class MainActivity extends Activity {
     private VoiceEngine voice;
     private SmartEngine smartEngine;
     private ExecutorService smartWork;
+    private ModelDownloads models;
+    private boolean dictationReady;
+    private boolean smartReady;
+    private boolean smartParsing;
+    private boolean modelRefreshRunning;
+    private final Handler modelHandler = new Handler(Looper.getMainLooper());
+    private final Runnable modelPoll = this::refreshModels;
+    private final Map<ModelDownloads.Model, ModelRow> modelRows = new EnumMap<>(ModelDownloads.Model.class);
+    private record ModelRow(TextView status, TextView transferred, ModelDownloadControl action) {}
     private final ExecutorService images = Executors.newSingleThreadExecutor();
     private Tab tab = Tab.HOME;
     private Speech speech = Speech.IDLE;
@@ -136,11 +147,12 @@ public final class MainActivity extends Activity {
         strongFont = android.os.Build.VERSION.SDK_INT >= 28
             ? Typeface.create(regularFont, 600, false) : Typeface.create(regularFont, Typeface.BOLD);
         store = new LedgerStore(this);
-        if (BuildConfig.HAS_VOICE) voice = new VoiceEngine(this);
-        if (BuildConfig.HAS_SMART_PARSER) {
-            smartEngine = new SmartEngine(this);
-            smartWork = Executors.newSingleThreadExecutor();
-        }
+        models = new ModelDownloads(this);
+        voice = new VoiceEngine(this);
+        smartEngine = new SmartEngine(this);
+        smartWork = Executors.newSingleThreadExecutor();
+        dictationReady = models.ready(ModelDownloads.Model.DICTATION);
+        smartReady = models.ready(ModelDownloads.Model.SMART);
         if (state != null) {
             tab = Tab.valueOf(state.getString("tab", Tab.HOME.name()));
             month = YearMonth.parse(state.getString("month", month.toString()));
@@ -153,7 +165,7 @@ public final class MainActivity extends Activity {
                 Math.min(offsets.length, tabOffsets.length));
         }
         render();
-        if (voice != null) voice.warmUp();
+        if (dictationReady) voice.warmUp();
         if (state == null) {
             handleShare(getIntent());
             if (!BuildConfig.DEBUG && AppUpdates.OPEN_UPDATES.equals(getIntent().getAction())) {
@@ -190,11 +202,13 @@ public final class MainActivity extends Activity {
     @Override protected void onStart() {
         super.onStart();
         foreground = true;
+        refreshModels();
         AppUpdates.onLaunch(this);
     }
 
     @Override protected void onStop() {
         foreground = false;
+        modelHandler.removeCallbacks(modelPoll);
         if (speech == Speech.RECORDING) voice.cancel();
         super.onStop();
     }
@@ -337,21 +351,26 @@ public final class MainActivity extends Activity {
         long expense = total(records, Kind.EXPENSE);
         place(content, balanceCard(current, income, expense), 0);
 
-        if (BuildConfig.HAS_VOICE) voiceActions();
+        if (dictationReady) voiceActions();
         else {
             place(content, action("Manual Entry", "plus", colors.ink(), colors.page(),
                 () -> entryEditor(null, null)), 24);
             add(content, "Tap + to enter an amount, title, date, and payment source yourself.", 13, colors.muted(), false, 8);
         }
-        if (BuildConfig.HAS_SMART_PARSER) {
+        if (smartReady) {
             place(content, action("Describe an entry", "edit", colors.surface(), colors.ink(),
                 this::smartTextEntry), 12);
+        }
+        if (!dictationReady || !smartReady) {
+            place(content, action("Offline models", "down", colors.surface(), colors.ink(), this::modelSettings), 12);
+            add(content, "Download Dictation for Voice Entry, and Smart parsing for Smart Voice. Installed models are kept when the app updates.",
+                13, colors.muted(), false, 8);
         }
         List<LedgerStore.Entry> recent = store.entries(null, null, 4);
         heading(content, "Recent activity", recent.isEmpty() ? null : "See all",
             () -> selectTab(Tab.ACTIVITY), 40);
         if (recent.isEmpty()) {
-            empty(content, "activity", "No entries yet", BuildConfig.HAS_VOICE
+            empty(content, "activity", "No entries yet", dictationReady
                 ? "Record or enter your first transaction." : "Enter your first transaction.");
         } else {
             for (LedgerStore.Entry entry : recent) {
@@ -362,12 +381,16 @@ public final class MainActivity extends Activity {
     }
 
     private void voiceActions() {
-        if (BuildConfig.HAS_SMART_PARSER) {
+        {
             LinearLayout modes = row();
             for (EntryMode mode : EntryMode.values()) {
                 View choice = action(mode == EntryMode.VOICE ? "Voice Entry" : "Smart Voice", null,
                     entryMode == mode ? colors.ink() : colors.surface(),
                     entryMode == mode ? colors.page() : colors.ink(), () -> {
+                        if (mode == EntryMode.SMART && !smartReady) {
+                            modelSettings();
+                            return;
+                        }
                         entryMode = mode;
                         voiceStatus = "";
                         render();
@@ -738,6 +761,11 @@ public final class MainActivity extends Activity {
             return;
         }
         if (speech != Speech.IDLE) return;
+        if (smartParsing) { toast("Finish the current smart entry first."); return; }
+        if (!dictationReady || (entryMode == EntryMode.SMART && !smartReady)) {
+            modelSettings();
+            return;
+        }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, MIC_REQUEST);
             return;
@@ -756,7 +784,7 @@ public final class MainActivity extends Activity {
                 if (foreground) {
                     render();
                     String corrected = TransactionParser.correctTranscript(transcript, store.corrections());
-                    if (entryMode == EntryMode.SMART && BuildConfig.HAS_SMART_PARSER) parseSmartEntry(corrected, true);
+                    if (entryMode == EntryMode.SMART) parseSmartEntry(corrected, true);
                     else {
                         SmartParser.Suggestion suggestion = VoiceEntryParser.parse(corrected, store.preferences(),
                             LocalDate.now(NEPAL), defaultWallet());
@@ -800,6 +828,8 @@ public final class MainActivity extends Activity {
     }
 
     private void smartTextEntry() {
+        if (!smartReady) { modelSettings(); return; }
+        if (smartParsing) { toast("Finish the current smart entry first."); return; }
         LinearLayout body = column();
         body.setPadding(dp(21), dp(8), dp(21), 0);
         add(body, "Optional typed input for Smart Voice. Describe completed NPR transactions; review suggestions before saving.",
@@ -823,6 +853,9 @@ public final class MainActivity extends Activity {
     }
 
     private void parseSmartEntry(String description, boolean fromVoice) {
+        if (!smartReady) { modelSettings(); return; }
+        if (smartParsing) return;
+        smartParsing = true;
         AlertDialog progress = new AlertDialog.Builder(this).setTitle("Reading entry on this device")
             .setMessage("Smart Voice reasons through the transaction and its title on this device. This can take longer than Voice Entry, especially while the model first loads.")
             .setNegativeButton("Cancel", null).show();
@@ -840,6 +873,7 @@ public final class MainActivity extends Activity {
             List<SmartParser.Suggestion> result = suggestions;
             boolean unavailable = failed;
             runOnUiThread(() -> {
+                smartParsing = false;
                 if (!progress.isShowing() || isDestroyed()) return;
                 progress.dismiss();
                 if (!foreground) return;
@@ -1062,7 +1096,11 @@ public final class MainActivity extends Activity {
             dialog.dismiss();
             themeSettings();
         }), 16);
-        if (BuildConfig.HAS_VOICE) {
+        place(body, settingsItem("Offline models", "Download or remove dictation and smart parsing", "down", () -> {
+            dialog.dismiss();
+            modelSettings();
+        }), 8);
+        {
             place(body, settingsItem("Voice feedback", "Review or clear learned corrections", "mic", () -> {
                 dialog.dismiss();
                 voiceFeedback();
@@ -1155,12 +1193,132 @@ public final class MainActivity extends Activity {
         dialog.setCanceledOnTouchOutside(true);
         dialog.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         dialog.show();
+        sizeSettingsPanel(dialog);
+    }
+
+    private void sizeSettingsPanel(Dialog dialog) {
         int width = dp(Math.min(420, getResources().getConfiguration().screenWidthDp - 32));
         int maxHeight = dp(Math.max(120, getResources().getConfiguration().screenHeightDp - 80));
         View content = dialog.findViewById(android.R.id.content);
         content.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(maxHeight, View.MeasureSpec.AT_MOST));
         dialog.getWindow().setLayout(width, Math.min(content.getMeasuredHeight(), maxHeight));
+    }
+
+    private void modelSettings() {
+        Dialog dialog = new Dialog(this);
+        LinearLayout body = settingsPanel(dialog, "Offline models");
+        add(body, "A connection is needed for downloads. Voice and smart entry work offline once installed. App updates keep installed models.",
+            14, colors.muted(), false, 12);
+        modelRows.clear();
+        for (ModelDownloads.Model model : ModelDownloads.Model.values()) {
+            LinearLayout card = panel(colors.surface(), 16, 16);
+            LinearLayout header = row();
+            LinearLayout words = column();
+            words.setPadding(0, 0, dp(12), 0);
+            add(words, model.label, 18, colors.ink(), true, 0);
+            add(words, model.sizeLabel, 14, colors.muted(), false, 4);
+            header.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
+            ModelDownloadControl button = new ModelDownloadControl(this, colors);
+            button.setVisibility(View.INVISIBLE);
+            header.addView(button, new LinearLayout.LayoutParams(dp(48), dp(48)));
+            card.addView(header);
+            TextView status = add(card, "Checking…", 14, colors.muted(), false, 8);
+            status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            TextView transferred = add(card, "", 14, colors.ink(), true, 4);
+            place(body, card, 12);
+            modelRows.put(model, new ModelRow(status, transferred, button));
+        }
+        place(body, action("Done", null, colors.ink(), colors.page(), dialog::dismiss), 16);
+        showSettingsPanel(dialog, modelRows::clear);
+        refreshModels();
+    }
+
+    private void refreshModels() {
+        modelHandler.removeCallbacks(modelPoll);
+        if (!foreground || isDestroyed() || modelRefreshRunning) return;
+        modelRefreshRunning = true;
+        models.refresh(status -> runOnUiThread(() -> showModelStatus(status)), statuses -> runOnUiThread(() -> {
+            modelRefreshRunning = false;
+            if (!foreground || isDestroyed()) return;
+            boolean newDictation = models.ready(ModelDownloads.Model.DICTATION);
+            boolean newSmart = models.ready(ModelDownloads.Model.SMART);
+            if (dictationReady != newDictation || smartReady != newSmart) {
+                if (dictationReady != newDictation) {
+                    if (newDictation) voice.warmUp();
+                    else voice.unload();
+                }
+                if (smartReady && !newSmart) {
+                    smartWork.execute(smartEngine::close);
+                    entryMode = EntryMode.VOICE;
+                }
+                dictationReady = newDictation;
+                smartReady = newSmart;
+                if (tab == Tab.HOME) {
+                    tabOffsets[tab.ordinal()] = tabScroll.getScrollY();
+                    showTabContent(0);
+                }
+            }
+            statuses.forEach(this::showModelStatus);
+            if (!modelRows.isEmpty() || models.pending()) modelHandler.postDelayed(modelPoll, 1200);
+        }));
+    }
+
+    private void showModelStatus(ModelDownloads.Status status) {
+        ModelRow modelRow = modelRows.get(status.model());
+        if (modelRow == null || isDestroyed()) return;
+        modelRow.status().setText(status.detail());
+        modelRow.transferred().setText(status.megabytes());
+        ModelDownloadControl button = modelRow.action();
+        button.setVisibility(View.VISIBLE);
+        button.update(status);
+        String label = switch (status.state()) {
+            case MISSING -> "Download";
+            case DOWNLOADING -> "Cancel download";
+            case VERIFYING -> "Checking";
+            case READY -> "Remove";
+            case FAILED -> "Retry";
+        };
+        button.post(() -> {
+            if (settingsDialog != null && modelRows.get(status.model()) == modelRow) sizeSettingsPanel(settingsDialog);
+        });
+        button.setContentDescription(label + " " + status.model().label + ", " + status.megabytes());
+        button.setTooltipText(label + " " + status.model().label);
+        button.setOnClickListener(view -> {
+            if (status.state() == ModelDownloads.State.READY) {
+                if ((status.model() == ModelDownloads.Model.DICTATION && speech != Speech.IDLE)
+                    || (status.model() == ModelDownloads.Model.SMART && smartParsing)) {
+                    toast("Finish the current entry before removing the model.");
+                    return;
+                }
+                modelRemoval(status.model());
+            } else if (status.state() == ModelDownloads.State.DOWNLOADING) {
+                button.setEnabled(false);
+                button.setAlpha(.55f);
+                models.remove(status.model(), () -> runOnUiThread(this::refreshModels));
+            } else {
+                button.setEnabled(false);
+                button.setAlpha(.55f);
+                models.download(status.model(), () -> runOnUiThread(this::refreshModels));
+            }
+        });
+    }
+
+    private void modelRemoval(ModelDownloads.Model model) {
+        Dialog dialog = new Dialog(this);
+        LinearLayout body = settingsPanel(dialog, "Remove " + model.label.toLowerCase(Locale.ROOT) + "?");
+        add(body, "Only remove a model if you no longer need it. Updates never require removal. Your saved entries will stay on this device.",
+            15, colors.muted(), false, 12);
+        place(body, action("Remove", null, colors.expenseTint(), colors.expense(), () -> {
+            dialog.dismiss();
+            modelSettings();
+            models.remove(model, () -> runOnUiThread(this::refreshModels));
+        }), 16);
+        place(body, action("Cancel", null, colors.ink(), colors.page(), () -> {
+            dialog.dismiss();
+            modelSettings();
+        }), 8);
+        showSettingsPanel(dialog, null);
     }
 
     private void styleSettingsChoice(CompoundButton choice) {
@@ -1247,9 +1405,7 @@ public final class MainActivity extends Activity {
         String summary = learned + (learned == 1 ? " phrase learned" : " phrases learned") + " · "
             + words + (words == 1 ? " word corrected" : " words corrected");
         add(body, summary, 16, colors.ink(), true, 16);
-        add(body, BuildConfig.HAS_SMART_PARSER
-            ? "Voice Entry feedback improves type, category, and spelling suggestions. Smart Voice uses the spelling corrections."
-            : "Voice feedback improves type, category, and spelling suggestions on this device.",
+        add(body, "Voice Entry feedback improves type, category, and spelling suggestions. Smart Voice uses the spelling corrections.",
             15, colors.muted(), false, 8);
         add(body, "You can teach a corrected word during voice review. "
             + "Voice recordings are processed on this device and discarded.", 15, colors.muted(), false, 8);

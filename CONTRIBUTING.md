@@ -18,24 +18,21 @@ Point Gradle at your Android SDK with `ANDROID_HOME` or a local `local.propertie
 ```sh
 git clone https://github.com/<your-username>/KhataSnap.git
 cd KhataSnap
-./tools/fetch-model.sh
-bash tools/fetch-smart-model.sh
-./gradlew :app:assembleManualDebug :app:assembleVoiceDebug :app:assembleSmartDebug \
-  :app:testManualDebugUnitTest :app:testVoiceDebugUnitTest :app:testSmartDebugUnitTest \
-  :app:lintManualDebug :app:lintVoiceDebug :app:lintSmartDebug
+bash tools/fetch-llama.sh
+./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
 ```
 
-`./tools/fetch-model.sh` downloads the checksum-verified speech models for Voice and Smart. Build Smart with `bash tools/fetch-smart-model.sh` followed by `./gradlew :app:assembleSmartDebug :app:testSmartDebugUnitTest :app:lintSmartDebug`. Model files are not stored in Git. Find APKs under `app/build/outputs/apk/<edition>/debug/`.
+Builds do not require model weights. Download Dictation and Smart parsing from Settings in the app. `./tools/fetch-model.sh` and `bash tools/fetch-smart-model.sh` are optional developer downloads for local model evaluation only. Model files are not stored in Git or bundled in APKs. Find the APK under `app/build/outputs/apk/debug/`.
 
 ## Project constraints
 
 KhataSnap is an offline, privacy-first ledger. Please preserve these properties:
 
 - **Offline ledger.** The GitHub release updater uses the network to fetch release metadata and APKs. Keep ledger and speech data inside Android app storage and keep analytics, ads, crash reporting, and remote sync out of the app.
-- **Minimal permissions.** Voice and Smart request `RECORD_AUDIO`. Release builds declare networking and package installer permissions for updates and ask for notification permission when users enable update alerts. Discuss any new permission in an issue before opening a pull request.
+- **Minimal permissions.** Recording requests `RECORD_AUDIO`; model downloads require networking. Release builds declare package installer permissions for updates and ask for notification permission when users enable update alerts. Discuss any new permission in an issue before opening a pull request.
 - **Private by default.** Do not store microphone recordings, upload ledgers, or commit QR images, databases, keystores, or signing credentials.
 - **Money is exact.** Store amounts as integer paisa. Use Nepal time (`Asia/Kathmandu`) for dates and months, and keep the UI in English.
-- **Voice works offline.** Speech recognition runs on-device using the bundled models and local feedback tables.
+- **Voice works offline.** Speech recognition runs on-device using downloaded models and local feedback tables. Keep model filenames and the original application ID stable across updates; never remove or re-extract installed models on launch.
 - **QR sharing is narrow.** Share saved PNG files through the existing `FileProvider` grant and temporary read permission. Keep the fullscreen QR image on a white scanning surface with maximum screen brightness; its header and controls follow the app theme. Removing or cancelling a share must not require granting persistent access.
 - **Platform support.** Android 8.0+ (API 26), `arm64-v8a` and `x86_64`, Java 17, compile SDK 36, target SDK 35.
 
@@ -54,9 +51,7 @@ Avoid new dependencies unless they are necessary and license-compatible. The app
 Run the same checks as CI before opening a pull request:
 
 ```sh
-./gradlew :app:assembleManualDebug :app:assembleVoiceDebug :app:assembleSmartDebug \
-  :app:testManualDebugUnitTest :app:testVoiceDebugUnitTest :app:testSmartDebugUnitTest \
-  :app:lintManualDebug :app:lintVoiceDebug :app:lintSmartDebug
+./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
 ```
 
 For a one-off local LLM verification, run the 30-prompt LFM3 regression evaluation and the additional varied-payment cases with the exact native parser used by the app. These are opt-in checks, not CI or release gates. Fetch the models and build the host runner with CMake and a host C++17 compiler:
@@ -67,7 +62,7 @@ cmake -S app/src/main/cpp -B build/smart-host -DCMAKE_BUILD_TYPE=Release \
 cmake --build build/smart-host --parallel
 KHATASNAP_SMART_TEST_RUNNER="$PWD/build/smart-host/paisa_smart" \
 KHATASNAP_SMART_TEST_MODEL="$PWD/app/src/smart/assets/lfm3.gguf" \
-  ./gradlew :app:testSmartDebugUnitTest --rerun-tasks
+  ./gradlew :app:testDebugUnitTest --rerun-tasks
 ```
 
 These tests run actual model inference and can take several minutes on a CPU. Without both environment variables, the model evaluations are skipped, not passed. Keep expected amounts, categories, and dates independent of the prompt; do not change expected results merely to accommodate a model error. Use additional amounts and wording to check that prompt changes generalize.
@@ -101,7 +96,7 @@ Maintainers publish releases from Git tags:
 
 1. Update `versionCode` (increment it) and `versionName` in `app/build.gradle` and commit the change.
 2. Create and push a tag matching the version name, for example `v0.3.0`.
-3. `.github/workflows/release.yml` verifies that the tag matches `versionName`, runs release tests and lint, and publishes signed APKs and AABs for all three editions, with `updates.json` generated from the APK metadata and checksums.
+3. `.github/workflows/release.yml` verifies that the tag matches `versionName`, runs release tests and lint, and publishes a small signed APK and AAB, with `updates.json` generated from the APK metadata and checksum. No model downloads or LLM evaluations run in this workflow.
 
 The release workflow requires these repository secrets:
 

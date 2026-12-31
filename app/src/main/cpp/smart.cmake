@@ -1,6 +1,6 @@
 set(LLAMA_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party/llama.cpp")
 if(NOT EXISTS "${LLAMA_SOURCE}/CMakeLists.txt")
-    message(FATAL_ERROR "Missing llama.cpp. Run bash tools/fetch-smart-model.sh from the project root.")
+    message(FATAL_ERROR "Missing llama.cpp. Run bash tools/fetch-llama.sh from the project root.")
 endif()
 
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
@@ -20,7 +20,7 @@ add_subdirectory("${LLAMA_SOURCE}" "${CMAKE_CURRENT_BINARY_DIR}/llama" EXCLUDE_F
 
 if(ANDROID)
     add_library(paisa_smart SHARED ledger_llm.cpp)
-    target_link_options(paisa_smart PRIVATE "-Wl,-z,max-page-size=16384")
+    target_link_options(paisa_smart PRIVATE "-Wl,-z,max-page-size=16384" "-Wl,--exclude-libs,ALL")
 else()
     add_executable(paisa_smart ledger_llm.cpp)
 endif()
