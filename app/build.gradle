@@ -8,8 +8,8 @@ android {
         applicationId 'np.paisaledger'
         minSdk 26
         targetSdk 35
-        versionCode 3
-        versionName '0.1.2'
+        versionCode 4
+        versionName '0.2.0'
         ndk { abiFilters 'arm64-v8a', 'x86_64' }
     }
     externalNativeBuild {
@@ -34,7 +34,7 @@ dependencies {
 
 tasks.named('preBuild').configure {
     doFirst {
-        ['paisa-ne-small-q4.bin', 'tinyasr-english.tzf', 'tinyasr-vad.onnx'].each { model ->
+        ['tinyasr-english.tzf', 'tinyasr-vad.onnx'].each { model ->
             if (!file("src/main/assets/${model}").isFile()) {
                 throw new GradleException("Missing ${model}. Run ./tools/fetch-model.sh from the project root.")
             }

@@ -21,14 +21,12 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 final class VoiceEngine implements AutoCloseable {
-    enum Language { NEPALI, ENGLISH }
     interface Listener {
         void onProcessing();
-        void onResult(String transcript, long inferenceMs);
+        void onResult(String transcript);
         void onError(String message);
     }
 
-    private static final String NEPALI_MODEL = "paisa-ne-small-q4.bin";
     private static final String ENGLISH_MODEL = "tinyasr-english.tzf";
     private static final String ENGLISH_VAD = "tinyasr-vad.onnx";
     private static final int RATE = 16_000;
@@ -45,24 +43,24 @@ final class VoiceEngine implements AutoCloseable {
     private volatile boolean cancelled;
     private volatile boolean closed;
     private boolean busy;
-    private long nepali;
     private long english;
 
     VoiceEngine(Context context) {
         this.context = context.getApplicationContext();
     }
 
-    void warmUp(Language language) {
+    void warmUp() {
         worker.execute(() -> {
             try {
-                loadModel(language);
+                removeRetiredModel();
+                loadModel();
             } catch (IOException | LinkageError ignored) {
                 // Recording can retry and present an actionable error.
             }
         });
     }
 
-    void start(Language language, Listener listener) {
+    void start(Listener listener) {
         if (closed || busy) return;
         busy = true;
         stopRequested = false;
@@ -83,7 +81,7 @@ final class VoiceEngine implements AutoCloseable {
                             return;
                         }
                         listener.onProcessing();
-                        worker.execute(() -> finish(audio, language, listener));
+                        worker.execute(() -> finish(audio, listener));
                     });
                 }
             } catch (IOException | RuntimeException error) {
@@ -93,16 +91,14 @@ final class VoiceEngine implements AutoCloseable {
         });
     }
 
-    private void finish(short[] audio, Language language, Listener listener) {
+    private void finish(short[] audio, Listener listener) {
         try {
-            long start = android.os.SystemClock.elapsedRealtime();
-            String transcript = recognize(audio, language);
-            long elapsed = android.os.SystemClock.elapsedRealtime() - start;
+            String transcript = recognize(audio);
             publish(() -> {
                 if (transcript.trim().isEmpty()) {
                     listener.onError("No words recognized. Try again or enter it manually.");
                 } else {
-                    listener.onResult(transcript, elapsed);
+                    listener.onResult(transcript);
                 }
             });
         } catch (IOException | RuntimeException | LinkageError error) {
@@ -165,15 +161,13 @@ final class VoiceEngine implements AutoCloseable {
         }
     }
 
-    private String recognize(short[] audio, Language language) throws IOException {
-        long context = loadModel(language);
+    private String recognize(short[] audio) throws IOException {
+        long context = loadModel();
         if (context == 0) throw new IOException("Speech engine is closed");
         int threads = Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors()));
-        byte[] utf8 = language == Language.ENGLISH ? transcribeEnglish(context, audio, threads)
-            : transcribe(context, audio, threads);
+        byte[] utf8 = transcribeEnglish(context, audio, threads);
         if (utf8 == null) throw new IOException("Recognition failed");
-        String result = new String(utf8, StandardCharsets.UTF_8).trim();
-        return language == Language.ENGLISH ? joinWords(result) : result;
+        return joinWords(new String(utf8, StandardCharsets.UTF_8));
     }
 
     private static String joinWords(String json) throws IOException {
@@ -194,17 +188,23 @@ final class VoiceEngine implements AutoCloseable {
         }
     }
 
-    private long loadModel(Language language) throws IOException {
-        if (closed) return 0;
-        System.loadLibrary("paisa_speech");
-        if (language == Language.ENGLISH) {
-            if (english == 0) english = openEnglish(assetFile(ENGLISH_MODEL), assetFile(ENGLISH_VAD));
-            if (english == 0) throw new IOException("Could not load the bundled English model");
-            return english;
+    private void removeRetiredModel() {
+        // Older installs expanded a second bundled model into the app's private files.
+        try {
+            Files.deleteIfExists(new File(context.getNoBackupFilesDir(), "paisa-ne-small-q4.bin").toPath());
+        } catch (IOException error) {
+            android.util.Log.w("KhataSnap", "Could not remove the retired speech model", error);
         }
-        if (nepali == 0) nepali = openModel(assetFile(NEPALI_MODEL));
-        if (nepali == 0) throw new IOException("Could not load the bundled Nepali model");
-        return nepali;
+    }
+
+    private long loadModel() throws IOException {
+        if (closed) return 0;
+        if (english == 0) {
+            System.loadLibrary("paisa_speech");
+            english = openEnglish(assetFile(ENGLISH_MODEL), assetFile(ENGLISH_VAD));
+        }
+        if (english == 0) throw new IOException("Could not load the bundled speech model");
+        return english;
     }
 
     private String assetFile(String name) throws IOException {
@@ -228,15 +228,11 @@ final class VoiceEngine implements AutoCloseable {
         closed = true;
         microphone.shutdown();
         worker.execute(() -> {
-            if (nepali != 0) closeModel(nepali);
             if (english != 0) closeEnglish(english);
         });
         worker.shutdown();
     }
 
-    private static native long openModel(String path);
-    private static native byte[] transcribe(long model, short[] samples, int threads);
-    private static native void closeModel(long model);
     private static native long openEnglish(String path, String vadPath);
     private static native byte[] transcribeEnglish(long model, short[] samples, int threads);
     private static native void closeEnglish(long model);

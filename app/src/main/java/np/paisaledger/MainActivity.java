@@ -22,11 +22,12 @@ import android.text.InputType;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
-import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.ImageView;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Spinner;
@@ -56,9 +57,9 @@ public final class MainActivity extends Activity {
     private static final int MUTED = 0xff53665e;
     private static final int GREEN = 0xff14523f;
     private static final int DARK = 0xff103d31;
-    private static final int LIME = 0xffdaef9c;
-    private static final int PAPER = 0xfff6f7f2;
-    private static final int BORDER = 0xffe0e7dd;
+    private static final int TINT = 0xffe8f1eb;
+    private static final int PAPER = 0xfff7f8f5;
+    private static final int BORDER = 0xffdce5df;
     private static final int WHITE = Color.WHITE;
     private static final int RUST = 0xffa04029;
     private static final int MIC_REQUEST = 10;
@@ -75,7 +76,6 @@ public final class MainActivity extends Activity {
     private final ExecutorService images = Executors.newSingleThreadExecutor();
     private Tab tab = Tab.HOME;
     private Speech speech = Speech.IDLE;
-    private VoiceEngine.Language voiceLanguage;
     private YearMonth month = YearMonth.now(NEPAL);
     private LinearLayout content;
     private File pendingQr;
@@ -89,8 +89,6 @@ public final class MainActivity extends Activity {
         super.onCreate(state);
         store = new LedgerStore(this);
         voice = new VoiceEngine(this);
-        voiceLanguage = VoiceEngine.Language.valueOf(getPreferences(MODE_PRIVATE).getString(
-            "voiceLanguage", VoiceEngine.Language.ENGLISH.name()));
         if (state != null) {
             tab = Tab.valueOf(state.getString("tab", Tab.HOME.name()));
             month = YearMonth.parse(state.getString("month", month.toString()));
@@ -98,7 +96,7 @@ public final class MainActivity extends Activity {
             activityLimit = state.getInt("limit", 50);
         }
         render();
-        voice.warmUp(voiceLanguage);
+        voice.warmUp();
         if (state == null) handleShare(getIntent());
     }
 
@@ -149,8 +147,8 @@ public final class MainActivity extends Activity {
         });
 
         LinearLayout header = row();
-        header.setPadding(dp(20), dp(10), dp(20), dp(10));
-        LinearLayout logo = iconBox("logo", LIME, DARK, 40);
+        header.setPadding(dp(20), dp(6), dp(14), dp(6));
+        LinearLayout logo = iconBox("logo", GREEN, WHITE, 36);
         header.addView(logo);
         TextView title = text(getString(R.string.app_name), 21, INK, true);
         LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(0, -2, 1);
@@ -194,13 +192,14 @@ public final class MainActivity extends Activity {
         LinearLayout item = column();
         item.setGravity(Gravity.CENTER);
         item.setPadding(0, dp(2), 0, dp(3));
-        LinearLayout marker = iconBox(icon, active ? 0xffe2eedb : WHITE, active ? GREEN : MUTED, 32);
+        LinearLayout marker = iconBox(icon, active ? TINT : WHITE, active ? GREEN : MUTED, 32);
         item.addView(marker, new LinearLayout.LayoutParams(dp(48), dp(32)));
         TextView caption = text(label, 11, active ? GREEN : MUTED, active);
         caption.setGravity(Gravity.CENTER);
         item.addView(caption);
         item.setContentDescription(label);
         item.setSelected(active);
+        item.setFocusable(true);
         item.setOnClickListener(v -> {
             tab = target;
             render();
@@ -214,84 +213,69 @@ public final class MainActivity extends Activity {
         List<LedgerStore.Entry> records = monthEntries(current);
         long income = total(records, Kind.INCOME);
         long expense = total(records, Kind.EXPENSE);
-        LinearLayout hero = panel(DARK, 25, 20);
-        place(content, hero, 0);
-        add(hero, "MONTHLY BALANCE", 11, LIME, true, 0).setLetterSpacing(.13f);
-        TextView balance = add(hero, currency(income - expense), 36, WHITE, true, 7);
-        balance.setMaxLines(1);
-        balance.setAutoSizeTextTypeUniformWithConfiguration(16, 36, 1, TypedValue.COMPLEX_UNIT_SP);
-        add(hero, current.format(MONTH), 13, 0xffc9dbd2, false, 3);
-        LinearLayout totals = row();
-        totals.addView(metric("Income", income, 0xff235646, LIME), new LinearLayout.LayoutParams(0, -2, 1));
-        LinearLayout.LayoutParams expenseParams = new LinearLayout.LayoutParams(0, -2, 1);
-        expenseParams.leftMargin = dp(10);
-        totals.addView(metric("Expenses", expense, 0xff235646, 0xffffd4c4), expenseParams);
-        place(hero, totals, 19);
+        place(content, balanceCard(current, income, expense), 0);
 
-        LinearLayout record = panel(LIME, 23, 17);
-        place(content, record, 17);
-        LinearLayout prompt = row();
-        prompt.addView(iconBox("mic", DARK, LIME, 43));
-        LinearLayout words = column();
-        words.setPadding(dp(12), 0, 0, 0);
-        add(words, "Add by voice", 20, DARK, true, 0);
-        add(words, "On-device dictation", 12, GREEN, false, 3);
-        prompt.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
-        record.addView(prompt);
-        LinearLayout languages = row();
-        languageChoice(languages, VoiceEngine.Language.ENGLISH, "English");
-        languageChoice(languages, VoiceEngine.Language.NEPALI, "नेपाली (preview)");
-        place(record, languages, 10);
-        String example = voiceLanguage == VoiceEngine.Language.ENGLISH
-            ? "“I spent 250 rupees on lunch”" : "“Lunch मा २५० रुपैयाँ खर्च भयो”";
-        String instruction = switch (speech) {
-            case RECORDING -> "Listening… Pause or tap Stop to review.";
-            case PROCESSING -> "Transcribing on this device…";
-            case IDLE -> voiceStatus.isEmpty() ? example : voiceStatus;
-        };
-        add(record, instruction, 14, DARK, false, 12);
-        String cta = switch (speech) {
-            case IDLE -> "Start recording";
+        heading(content, "Quick add", null, null, 23);
+        String label = switch (speech) {
+            case IDLE -> "Record expense or income";
             case RECORDING -> "Stop recording";
-            case PROCESSING -> "Processing…";
+            case PROCESSING -> "Transcribing…";
         };
-        LinearLayout start = action(cta, speech == Speech.RECORDING ? "stop" : "mic", DARK, WHITE, this::record);
-        if (speech == Speech.PROCESSING) start.setEnabled(false);
-        place(record, start, 12);
-        place(content, action("Add manually", "plus", WHITE, GREEN, () -> entryEditor(null, null, 0)), 10);
+        String icon = speech == Speech.RECORDING ? "stop" : "mic";
+        LinearLayout record = action(label, icon, speech == Speech.RECORDING ? RUST : GREEN, WHITE, this::record);
+        record.setMinimumHeight(dp(56));
+        if (speech == Speech.PROCESSING) {
+            record.setEnabled(false);
+            record.setAlpha(.65f);
+        }
+        place(content, record, 9);
+        if (speech == Speech.RECORDING || !voiceStatus.isEmpty()) {
+            String status = speech == Speech.RECORDING ? "Listening. Tap Stop recording when you’re done." : voiceStatus;
+            TextView voiceMessage = add(content, status, 13, MUTED, false, 8);
+            voiceMessage.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        }
+        LinearLayout manual = action("Add manually", "plus", TINT, GREEN, () -> entryEditor(null, null));
+        manual.setEnabled(speech == Speech.IDLE);
+        if (speech != Speech.IDLE) manual.setAlpha(.55f);
+        place(content, manual, 8);
 
-        heading(content, "Recent activity", "See all", () -> {
+        List<LedgerStore.Entry> recent = store.entries(null, null, 4);
+        heading(content, "Recent activity", recent.isEmpty() ? null : "See all", () -> {
             tab = Tab.ACTIVITY;
             render();
-        }, 24);
-        List<LedgerStore.Entry> recent = store.entries(null, null, 4);
+        }, 22);
         if (recent.isEmpty()) {
-            empty(content, "activity", "No entries yet", "Add an expense or income to start tracking your money.");
+            empty(content, "activity", "No entries yet", "Record or enter your first transaction.");
         } else {
             for (LedgerStore.Entry entry : recent) place(content, entryCard(entry), 8);
         }
     }
 
-    private void languageChoice(LinearLayout row, VoiceEngine.Language language, String label) {
-        boolean selected = voiceLanguage == language;
-        LinearLayout choice = action(label, null, selected ? GREEN : 0xffe9f5c2, selected ? WHITE : GREEN, () -> {
-            if (speech != Speech.IDLE || voiceLanguage == language) return;
-            voiceLanguage = language;
-            voiceStatus = "";
-            getPreferences(MODE_PRIVATE).edit().putString("voiceLanguage", language.name()).apply();
-            voice.warmUp(language);
-            render();
-        });
-        choice.setSelected(selected);
-        choice.setEnabled(speech == Speech.IDLE);
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -2, 1);
-        if (row.getChildCount() != 0) params.leftMargin = dp(7);
-        row.addView(choice, params);
+    private LinearLayout balanceCard(YearMonth period, long income, long expense) {
+        LinearLayout card = panel(WHITE, 21, 18);
+        LinearLayout top = row();
+        TextView title = text("Net balance", 14, INK, true);
+        top.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        top.addView(text(period.format(MONTH), 12, MUTED, false));
+        card.addView(top);
+        TextView balance = add(card, currency(income - expense), 32, DARK, true, 5);
+        balance.setMaxLines(1);
+        balance.setAutoSizeTextTypeUniformWithConfiguration(16, 32, 1, TypedValue.COMPLEX_UNIT_SP);
+        View rule = new View(this);
+        rule.setBackgroundColor(BORDER);
+        LinearLayout.LayoutParams ruleParams = new LinearLayout.LayoutParams(-1, dp(1));
+        ruleParams.topMargin = dp(12);
+        card.addView(rule, ruleParams);
+
+        LinearLayout totals = row();
+        totals.addView(metric("Income", income, GREEN), new LinearLayout.LayoutParams(0, -2, 1));
+        totals.addView(metric("Expenses", expense, RUST), new LinearLayout.LayoutParams(0, -2, 1));
+        place(card, totals, 11);
+        return card;
     }
 
     private void activity() {
-        heading(content, "Activity", "Add entry", () -> entryEditor(null, null, 0), 0);
-        add(content, "Your expenses and income in NPR", 14, MUTED, false, 5);
+        heading(content, "Activity", "Add entry", () -> entryEditor(null, null), 0);
         LinearLayout filters = row();
         for (String filter : new String[]{"All", "Expenses", "Income"}) {
             boolean active = filter.equals(activityFilter);
@@ -339,16 +323,17 @@ public final class MainActivity extends Activity {
             income ? GREEN : RUST, 37));
         LinearLayout words = column();
         words.setPadding(dp(10), 0, dp(7), 0);
-        TextView name = add(words, entry.note().isBlank() ? entry.category().label : entry.note(), 14, INK, true, 0);
+        boolean hasNote = !entry.note().isBlank();
+        TextView name = add(words, hasNote ? entry.note() : entry.category().label, 14, INK, true, 0);
         name.setMaxLines(1);
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        add(words, entry.category().label + "  ·  " + LocalDate.parse(entry.day()).format(DAY),
-            11, MUTED, false, 3);
+        String date = LocalDate.parse(entry.day()).format(DAY);
+        add(words, hasNote ? entry.category().label + "  ·  " + date : date, 11, MUTED, false, 3);
         card.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
         TextView value = text((income ? "+" : "−") + currency(entry.paisa()), 14, income ? GREEN : RUST, true);
         value.setMaxWidth(dp(146));
         card.addView(value);
-        card.setOnClickListener(v -> entryEditor(entry, null, 0));
+        card.setOnClickListener(v -> entryEditor(entry, null));
         return card;
     }
 
@@ -377,12 +362,7 @@ public final class MainActivity extends Activity {
         List<LedgerStore.Entry> records = monthEntries(month);
         long income = total(records, Kind.INCOME);
         long expense = total(records, Kind.EXPENSE);
-        LinearLayout summary = panel(DARK, 22, 17);
-        add(summary, "Net balance", 13, LIME, true, 0);
-        add(summary, currency(income - expense), 30, WHITE, true, 3);
-        add(summary, "Income " + currency(income) + "   •   Expenses " + currency(expense),
-            13, 0xffd6e8dc, false, 10);
-        place(content, summary, 12);
+        place(content, balanceCard(month, income, expense), 12);
 
         heading(content, "Cash flow", null, null, 22);
         LinearLayout trend = panel(WHITE, 17, 15);
@@ -436,9 +416,7 @@ public final class MainActivity extends Activity {
 
     private void qrVault() {
         heading(content, "Bank QR", null, null, 0);
-        add(content, "Keep your payment QR codes together and share them from here.", 14, MUTED, false, 5);
-        place(content, action("Import QR image", "plus", GREEN, WHITE, this::pickImage), 17);
-        add(content, "You can also share an image directly from a banking or gallery app.", 12, MUTED, false, 9);
+        place(content, action("Add QR code", "plus", GREEN, WHITE, this::pickImage), 12);
         List<LedgerStore.Qr> codes = store.codes();
         if (codes.isEmpty()) {
             empty(content, "qr", "No QR codes yet", "Choose a screenshot or a saved payment QR image.");
@@ -470,17 +448,17 @@ public final class MainActivity extends Activity {
         voiceStatus = "";
         speech = Speech.RECORDING;
         render();
-        voice.start(voiceLanguage, new VoiceEngine.Listener() {
+        voice.start(new VoiceEngine.Listener() {
             @Override public void onProcessing() {
                 speech = Speech.PROCESSING;
                 if (tab == Tab.HOME) render();
             }
 
-            @Override public void onResult(String transcript, long inferenceMs) {
+            @Override public void onResult(String transcript) {
                 speech = Speech.IDLE;
                 if (foreground) {
                     render();
-                    entryEditor(null, TransactionParser.correctTranscript(transcript, store.corrections()), inferenceMs);
+                    entryEditor(null, TransactionParser.correctTranscript(transcript, store.corrections()));
                 } else {
                     voiceStatus = "Recording ended while the app was in the background.";
                     if (tab == Tab.HOME) render();
@@ -503,7 +481,7 @@ public final class MainActivity extends Activity {
         else toast("Microphone access is needed for voice entry. Manual entry is available.");
     }
 
-    private void entryEditor(LedgerStore.Entry existing, String transcript, long inferenceMs) {
+    private void entryEditor(LedgerStore.Entry existing, String transcript) {
         boolean fromVoice = transcript != null;
         boolean editing = existing != null;
         List<TransactionParser.Preference> preferences = fromVoice ? store.preferences() : List.of();
@@ -513,36 +491,29 @@ public final class MainActivity extends Activity {
 
         LinearLayout form = column();
         form.setPadding(dp(21), dp(5), dp(21), dp(12));
-        if (fromVoice) {
-            add(form, "Check the amount, type, and category before saving.", 14, MUTED, false, 4);
-            add(form, "On-device transcription · " + String.format(Locale.ROOT, "%.1f s", inferenceMs / 1000.0),
-                12, GREEN, false, 6);
-        }
-
         add(form, "Amount (NPR)", 13, INK, true, 12);
-        EditText amount = field("e.g. 250 or २५०", parsed.paisa() == null ? "" : decimal(parsed.paisa()),
+        EditText amount = field("e.g. 250.50", parsed.paisa() == null ? "" : decimal(parsed.paisa()),
             InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL, 22);
         form.addView(amount);
 
         add(form, "Type", 13, INK, true, 10);
-        Spinner kind = spinner(List.of("Choose income or expense", "Expense", "Income"));
-        form.addView(kind);
-        add(form, "Category", 13, INK, true, 10);
-        Spinner category = new Spinner(this);
-        form.addView(category);
+        RadioGroup kinds = new RadioGroup(this);
+        kinds.setOrientation(RadioGroup.HORIZONTAL);
+        RadioButton expenseChoice = kindButton(kinds, "Expense");
+        RadioButton incomeChoice = kindButton(kinds, "Income");
+        form.addView(kinds, new LinearLayout.LayoutParams(-1, -2));
+
+        add(form, "Category", 13, INK, true, 8);
+        Spinner category = new Spinner(this, Spinner.MODE_DROPDOWN);
+        form.addView(category, new LinearLayout.LayoutParams(-1, -2));
         List<Category> available = new ArrayList<>();
-        Category[] pending = {parsed.category()};
-        kind.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
-                Category selected = pending[0] != null ? pending[0]
-                    : category.getSelectedItemPosition() < 0 ? Category.OTHER : available.get(category.getSelectedItemPosition());
-                pending[0] = null;
-                setCategories(category, available, position, selected);
-            }
-            @Override public void onNothingSelected(AdapterView<?> parent) {}
+        selectKind(kinds, expenseChoice, incomeChoice, parsed.kind());
+        setCategories(category, available, parsed.kind(), parsed.category());
+        kinds.setOnCheckedChangeListener((group, checkedId) -> {
+            int selection = category.getSelectedItemPosition();
+            Category selected = selection < 0 ? Category.OTHER : available.get(selection);
+            setCategories(category, available, selectedKind(kinds, expenseChoice, incomeChoice), selected);
         });
-        kind.setSelection(kindPosition(parsed.kind()));
-        setCategories(category, available, kindPosition(parsed.kind()), parsed.category());
 
         add(form, "Date", 13, INK, true, 11);
         LocalDate[] day = {editing ? LocalDate.parse(existing.day()) : LocalDate.now(NEPAL)};
@@ -569,10 +540,8 @@ public final class MainActivity extends Activity {
                 String revised = note.getText().toString();
                 TransactionParser.Draft updated = TransactionParser.parse(revised, preferences);
                 amount.setText(updated.paisa() == null ? "" : decimal(updated.paisa()));
-                int position = kindPosition(updated.kind());
-                pending[0] = updated.category();
-                kind.setSelection(position);
-                setCategories(category, available, position, updated.category());
+                selectKind(kinds, expenseChoice, incomeChoice, updated.kind());
+                setCategories(category, available, updated.kind(), updated.category());
             }), 5);
             learn.setText(R.string.remember_suggestions);
             learn.setChecked(true);
@@ -612,12 +581,11 @@ public final class MainActivity extends Activity {
                 amount.requestFocus();
                 return;
             }
-            int position = kind.getSelectedItemPosition();
-            if (position <= 0) {
+            Kind selectedKind = selectedKind(kinds, expenseChoice, incomeChoice);
+            if (selectedKind == null) {
                 toast("Choose Expense or Income.");
                 return;
             }
-            Kind selectedKind = position == 1 ? Kind.EXPENSE : Kind.INCOME;
             Category selectedCategory = available.get(category.getSelectedItemPosition());
             String key = "";
             if (fromVoice && learn.isChecked()
@@ -638,17 +606,31 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private int kindPosition(Kind kind) {
-        if (kind == null) return 0;
-        return kind == Kind.EXPENSE ? 1 : 2;
+    private RadioButton kindButton(RadioGroup group, String label) {
+        RadioButton choice = new RadioButton(this);
+        choice.setId(View.generateViewId());
+        choice.setText(label);
+        choice.setTextColor(INK);
+        choice.setMinimumHeight(dp(48));
+        group.addView(choice, new RadioGroup.LayoutParams(0, -2, 1));
+        return choice;
     }
 
-    private void setCategories(Spinner spinner, List<Category> available, int position, Category preferred) {
+    private void selectKind(RadioGroup group, RadioButton expense, RadioButton income, Kind kind) {
+        if (kind == null) group.clearCheck();
+        else group.check(kind == Kind.EXPENSE ? expense.getId() : income.getId());
+    }
+
+    private Kind selectedKind(RadioGroup group, RadioButton expense, RadioButton income) {
+        int id = group.getCheckedRadioButtonId();
+        if (id == expense.getId()) return Kind.EXPENSE;
+        return id == income.getId() ? Kind.INCOME : null;
+    }
+
+    private void setCategories(Spinner spinner, List<Category> available, Kind kind, Category preferred) {
         available.clear();
         for (Category option : Category.values()) {
-            if (position == 0 || option == Category.OTHER
-                || position == 1 && option.kind == Kind.EXPENSE
-                || position == 2 && option.kind == Kind.INCOME) available.add(option);
+            if (kind == null || option == Category.OTHER || option.kind == kind) available.add(option);
         }
         List<String> labels = new ArrayList<>();
         for (Category option : available) labels.add(option.label);
@@ -858,14 +840,14 @@ public final class MainActivity extends Activity {
     }
 
     private static String currency(long paisa) {
-        return "रु " + String.format(Locale.ENGLISH, paisa % 100 == 0 ? "%,d" : "%,.2f",
+        return "NPR " + String.format(Locale.ENGLISH, paisa % 100 == 0 ? "%,d" : "%,.2f",
             paisa % 100 == 0 ? (Object) (paisa / 100) : java.math.BigDecimal.valueOf(paisa, 2));
     }
 
-    private LinearLayout metric(String label, long paisa, int fill, int accent) {
-        LinearLayout metric = panel(fill, 13, 11);
-        add(metric, label, 12, accent, true, 0);
-        TextView number = add(metric, currency(paisa), 17, WHITE, true, 4);
+    private LinearLayout metric(String label, long paisa, int accent) {
+        LinearLayout metric = column();
+        add(metric, label, 12, MUTED, false, 0);
+        TextView number = add(metric, currency(paisa), 17, accent, true, 3);
         number.setMaxLines(1);
         number.setAutoSizeTextTypeUniformWithConfiguration(10, 17, 1, TypedValue.COMPLEX_UNIT_SP);
         return metric;
@@ -923,12 +905,6 @@ public final class MainActivity extends Activity {
         return field;
     }
 
-    private Spinner spinner(List<String> labels) {
-        Spinner spinner = new Spinner(this);
-        setAdapter(spinner, labels);
-        return spinner;
-    }
-
     private void setAdapter(Spinner spinner, List<String> labels) {
         ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, labels);
         adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
@@ -976,7 +952,9 @@ public final class MainActivity extends Activity {
 
     private LinearLayout panel(int fill, int radius, int padding) {
         LinearLayout panel = column();
-        panel.setBackground(shape(fill, radius));
+        GradientDrawable surface = shape(fill, radius);
+        if (fill == WHITE) surface.setStroke(dp(1), BORDER);
+        panel.setBackground(surface);
         panel.setPadding(dp(padding), dp(padding), dp(padding), dp(padding));
         return panel;
     }
