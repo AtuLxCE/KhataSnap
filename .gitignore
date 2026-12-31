@@ -8,3 +8,6 @@ app/src/main/assets/*.bin
 app/src/main/assets/*.tzf
 app/src/main/assets/*.onnx
 app/src/main/assets/.download.*/
+*.jks
+*.keystore
+keystore.properties

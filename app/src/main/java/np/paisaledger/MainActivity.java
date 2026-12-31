@@ -4,28 +4,36 @@ import static np.paisaledger.TransactionParser.Category;
 import static np.paisaledger.TransactionParser.Kind;
 
 import android.Manifest;
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.DatePickerDialog;
+import android.app.Dialog;
 import android.content.ClipData;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.text.InputFilter;
 import android.text.InputType;
+import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
+import android.view.Window;
+import android.view.WindowManager;
+import android.view.animation.PathInterpolator;
 import android.widget.ArrayAdapter;
 import android.widget.CheckBox;
 import android.widget.EditText;
-import android.widget.ImageView;
+import android.widget.FrameLayout;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
 import android.widget.LinearLayout;
@@ -53,15 +61,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public final class MainActivity extends Activity {
-    private static final int INK = 0xff182c25;
-    private static final int MUTED = 0xff53665e;
-    private static final int GREEN = 0xff14523f;
-    private static final int DARK = 0xff103d31;
-    private static final int TINT = 0xffe8f1eb;
-    private static final int PAPER = 0xfff7f8f5;
-    private static final int BORDER = 0xffdce5df;
-    private static final int WHITE = Color.WHITE;
-    private static final int RUST = 0xffa04029;
+    private static final String APPEARANCE_PREFS = "appearance";
+    private static final String THEME_KEY = "theme";
     private static final int MIC_REQUEST = 10;
     private static final int IMAGE_REQUEST = 11;
     private static final ZoneId NEPAL = ZoneId.of("Asia/Kathmandu");
@@ -78,6 +79,10 @@ public final class MainActivity extends Activity {
     private Speech speech = Speech.IDLE;
     private YearMonth month = YearMonth.now(NEPAL);
     private LinearLayout content;
+    private ScrollView tabScroll;
+    private GlassTabs glassTabs;
+    private Appearance appearance;
+    private Appearance.Palette colors;
     private File pendingQr;
     private boolean qrBusy;
     private boolean foreground;
@@ -86,6 +91,10 @@ public final class MainActivity extends Activity {
     private int activityLimit = 50;
 
     @Override public void onCreate(Bundle state) {
+        appearance = Appearance.from(getSharedPreferences(APPEARANCE_PREFS, MODE_PRIVATE)
+            .getString(THEME_KEY, Appearance.LIGHT.name()));
+        colors = appearance.palette;
+        setTheme(appearance.style);
         super.onCreate(state);
         store = new LedgerStore(this);
         voice = new VoiceEngine(this);
@@ -135,7 +144,7 @@ public final class MainActivity extends Activity {
 
     private void render() {
         LinearLayout root = column();
-        root.setBackgroundColor(PAPER);
+        root.setBackgroundColor(colors.page());
         // Respect display cutouts and gesture navigation when Android enforces edge-to-edge.
         root.setOnApplyWindowInsetsListener((view, insets) -> {
             if (android.os.Build.VERSION.SDK_INT >= 30) {
@@ -148,64 +157,60 @@ public final class MainActivity extends Activity {
 
         LinearLayout header = row();
         header.setPadding(dp(20), dp(6), dp(14), dp(6));
-        LinearLayout logo = iconBox("logo", GREEN, WHITE, 36);
+        LinearLayout logo = iconBox("logo", colors.accent(), colors.onAccent(), 36);
         header.addView(logo);
-        TextView title = text(getString(R.string.app_name), 21, INK, true);
+        TextView title = text(getString(R.string.app_name), 21, colors.ink(), true);
         LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(0, -2, 1);
         titleParams.leftMargin = dp(10);
         header.addView(title, titleParams);
-        header.addView(iconButton("settings", "Settings", this::settings, PAPER, GREEN));
+        header.addView(iconButton("settings", "Settings", this::settings, colors.page(), colors.accent()));
         root.addView(header, new LinearLayout.LayoutParams(-1, -2));
 
-        ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
-        scroll.setClipToPadding(false);
-        scroll.setVerticalScrollBarEnabled(false);
-        content = column();
-        content.setPadding(dp(20), dp(12), dp(20), dp(24));
-        scroll.addView(content, new ScrollView.LayoutParams(-1, -2));
-        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        FrameLayout body = new FrameLayout(this);
+        tabScroll = new ScrollView(this);
+        tabScroll.setFillViewport(true);
+        tabScroll.setVerticalScrollBarEnabled(false);
+        body.addView(tabScroll, new FrameLayout.LayoutParams(-1, -1));
 
+        glassTabs = new GlassTabs(this, colors, tab.ordinal(), index -> selectTab(Tab.values()[index]));
+        int maxWidth = Math.min(dp(480), getResources().getDisplayMetrics().widthPixels - dp(32));
+        FrameLayout.LayoutParams dock = new FrameLayout.LayoutParams(maxWidth, dp(GlassTabs.HEIGHT),
+            Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        dock.bottomMargin = dp(GlassTabs.BOTTOM_MARGIN);
+        body.addView(glassTabs, dock);
+        tabScroll.setOnScrollChangeListener((view, x, y, previousX, previousY) -> glassTabs.invalidateBackdrop());
+        root.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
+        setContentView(root);
+        showTabContent(0);
+    }
+
+    private void selectTab(Tab next) {
+        if (tab == next) return;
+        int direction = Integer.compare(next.ordinal(), tab.ordinal());
+        tab = next;
+        glassTabs.select(next.ordinal());
+        showTabContent(direction);
+    }
+
+    private void showTabContent(int direction) {
+        tabScroll.removeAllViews();
+        content = column();
+        content.setPadding(dp(20), dp(12), dp(20), dp(GlassTabs.HEIGHT + GlassTabs.BOTTOM_MARGIN + 24));
+        tabScroll.addView(content, new ScrollView.LayoutParams(-1, -2));
+        tabScroll.scrollTo(0, 0);
+        glassTabs.setBackdrop(content);
         switch (tab) {
             case HOME -> home();
             case ACTIVITY -> activity();
             case INSIGHTS -> insights();
             case QR -> qrVault();
         }
-
-        View divider = new View(this);
-        divider.setBackgroundColor(BORDER);
-        root.addView(divider, new LinearLayout.LayoutParams(-1, dp(1)));
-        LinearLayout navigation = row();
-        navigation.setBackgroundColor(WHITE);
-        navigation.setPadding(dp(8), dp(4), dp(8), dp(4));
-        nav(navigation, Tab.HOME, "Home", "home");
-        nav(navigation, Tab.ACTIVITY, "Activity", "activity");
-        nav(navigation, Tab.INSIGHTS, "Insights", "insights");
-        nav(navigation, Tab.QR, "Bank QR", "qr");
-        root.addView(navigation);
-        setContentView(root);
-    }
-
-    private void nav(LinearLayout navigation, Tab target, String label, String icon) {
-        boolean active = target == tab;
-        LinearLayout item = column();
-        item.setGravity(Gravity.CENTER);
-        item.setPadding(0, dp(2), 0, dp(3));
-        LinearLayout marker = iconBox(icon, active ? TINT : WHITE, active ? GREEN : MUTED, 32);
-        item.addView(marker, new LinearLayout.LayoutParams(dp(48), dp(32)));
-        TextView caption = text(label, 11, active ? GREEN : MUTED, active);
-        caption.setGravity(Gravity.CENTER);
-        item.addView(caption);
-        item.setContentDescription(label);
-        item.setSelected(active);
-        item.setFocusable(true);
-        item.setOnClickListener(v -> {
-            tab = target;
-            render();
-        });
-        item.setBackground(tappable(WHITE, 12));
-        navigation.addView(item, new LinearLayout.LayoutParams(0, dp(61), 1));
+        if (direction != 0 && ValueAnimator.areAnimatorsEnabled()) {
+            content.setAlpha(.64f);
+            content.setTranslationX(dp(13) * direction);
+            content.animate().alpha(1f).translationX(0f).setDuration(260)
+                .setInterpolator(new PathInterpolator(.2f, .65f, .25f, 1f)).start();
+        }
     }
 
     private void home() {
@@ -222,7 +227,7 @@ public final class MainActivity extends Activity {
             case PROCESSING -> "Transcribing…";
         };
         String icon = speech == Speech.RECORDING ? "stop" : "mic";
-        LinearLayout record = action(label, icon, speech == Speech.RECORDING ? RUST : GREEN, WHITE, this::record);
+        LinearLayout record = action(label, icon, speech == Speech.RECORDING ? colors.expense() : colors.accent(), colors.onAccent(), this::record);
         record.setMinimumHeight(dp(56));
         if (speech == Speech.PROCESSING) {
             record.setEnabled(false);
@@ -231,19 +236,17 @@ public final class MainActivity extends Activity {
         place(content, record, 9);
         if (speech == Speech.RECORDING || !voiceStatus.isEmpty()) {
             String status = speech == Speech.RECORDING ? "Listening. Tap Stop recording when you’re done." : voiceStatus;
-            TextView voiceMessage = add(content, status, 13, MUTED, false, 8);
+            TextView voiceMessage = add(content, status, 13, colors.muted(), false, 8);
             voiceMessage.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         }
-        LinearLayout manual = action("Add manually", "plus", TINT, GREEN, () -> entryEditor(null, null));
+        LinearLayout manual = action("Add manually", "plus", colors.tint(), colors.accent(), () -> entryEditor(null, null));
         manual.setEnabled(speech == Speech.IDLE);
         if (speech != Speech.IDLE) manual.setAlpha(.55f);
         place(content, manual, 8);
 
         List<LedgerStore.Entry> recent = store.entries(null, null, 4);
-        heading(content, "Recent activity", recent.isEmpty() ? null : "See all", () -> {
-            tab = Tab.ACTIVITY;
-            render();
-        }, 22);
+        heading(content, "Recent activity", recent.isEmpty() ? null : "See all",
+            () -> selectTab(Tab.ACTIVITY), 22);
         if (recent.isEmpty()) {
             empty(content, "activity", "No entries yet", "Record or enter your first transaction.");
         } else {
@@ -252,24 +255,24 @@ public final class MainActivity extends Activity {
     }
 
     private LinearLayout balanceCard(YearMonth period, long income, long expense) {
-        LinearLayout card = panel(WHITE, 21, 18);
+        LinearLayout card = panel(colors.surface(), 21, 18);
         LinearLayout top = row();
-        TextView title = text("Net balance", 14, INK, true);
+        TextView title = text("Net balance", 14, colors.ink(), true);
         top.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-        top.addView(text(period.format(MONTH), 12, MUTED, false));
+        top.addView(text(period.format(MONTH), 12, colors.muted(), false));
         card.addView(top);
-        TextView balance = add(card, currency(income - expense), 32, DARK, true, 5);
+        TextView balance = add(card, currency(income - expense), 32, colors.ink(), true, 5);
         balance.setMaxLines(1);
         balance.setAutoSizeTextTypeUniformWithConfiguration(16, 32, 1, TypedValue.COMPLEX_UNIT_SP);
         View rule = new View(this);
-        rule.setBackgroundColor(BORDER);
+        rule.setBackgroundColor(colors.border());
         LinearLayout.LayoutParams ruleParams = new LinearLayout.LayoutParams(-1, dp(1));
         ruleParams.topMargin = dp(12);
         card.addView(rule, ruleParams);
 
         LinearLayout totals = row();
-        totals.addView(metric("Income", income, GREEN), new LinearLayout.LayoutParams(0, -2, 1));
-        totals.addView(metric("Expenses", expense, RUST), new LinearLayout.LayoutParams(0, -2, 1));
+        totals.addView(metric("Income", income, colors.accent()), new LinearLayout.LayoutParams(0, -2, 1));
+        totals.addView(metric("Expenses", expense, colors.expense()), new LinearLayout.LayoutParams(0, -2, 1));
         place(card, totals, 11);
         return card;
     }
@@ -279,7 +282,7 @@ public final class MainActivity extends Activity {
         LinearLayout filters = row();
         for (String filter : new String[]{"All", "Expenses", "Income"}) {
             boolean active = filter.equals(activityFilter);
-            LinearLayout item = action(filter, null, active ? GREEN : WHITE, active ? WHITE : GREEN, () -> {
+            LinearLayout item = action(filter, null, active ? colors.accent() : colors.surface(), active ? colors.onAccent() : colors.accent(), () -> {
                 activityFilter = filter;
                 activityLimit = 50;
                 render();
@@ -298,7 +301,7 @@ public final class MainActivity extends Activity {
                 || "Income".equals(activityFilter) && entry.kind() != Kind.INCOME) continue;
             if (matches++ >= activityLimit) break;
             if (!entry.day().equals(previous)) {
-                add(content, LocalDate.parse(entry.day()).format(DAY), 12, MUTED, true, 18);
+                add(content, LocalDate.parse(entry.day()).format(DAY), 12, colors.muted(), true, 18);
                 previous = entry.day();
             }
             place(content, entryCard(entry), 7);
@@ -307,7 +310,7 @@ public final class MainActivity extends Activity {
             empty(content, "activity", "No matching entries", "Your saved entries will appear here.");
         }
         if (matches > activityLimit) {
-            place(content, action("Show more", null, WHITE, GREEN, () -> {
+            place(content, action("Show more", null, colors.surface(), colors.accent(), () -> {
                 activityLimit += 50;
                 render();
             }), 12);
@@ -318,19 +321,19 @@ public final class MainActivity extends Activity {
         boolean income = entry.kind() == Kind.INCOME;
         LinearLayout card = row();
         card.setPadding(dp(11), dp(10), dp(11), dp(10));
-        card.setBackground(tappable(WHITE, 16));
-        card.addView(iconBox(income ? "income" : "expense", income ? 0xffe2f0df : 0xfffaeae3,
-            income ? GREEN : RUST, 37));
+        card.setBackground(tappable(colors.surface(), 16));
+        card.addView(iconBox(income ? "income" : "expense", income ? colors.tint() : colors.expenseTint(),
+            income ? colors.accent() : colors.expense(), 37));
         LinearLayout words = column();
         words.setPadding(dp(10), 0, dp(7), 0);
         boolean hasNote = !entry.note().isBlank();
-        TextView name = add(words, hasNote ? entry.note() : entry.category().label, 14, INK, true, 0);
+        TextView name = add(words, hasNote ? entry.note() : entry.category().label, 14, colors.ink(), true, 0);
         name.setMaxLines(1);
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
         String date = LocalDate.parse(entry.day()).format(DAY);
-        add(words, hasNote ? entry.category().label + "  ·  " + date : date, 11, MUTED, false, 3);
+        add(words, hasNote ? entry.category().label + "  ·  " + date : date, 11, colors.muted(), false, 3);
         card.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView value = text((income ? "+" : "−") + currency(entry.paisa()), 14, income ? GREEN : RUST, true);
+        TextView value = text((income ? "+" : "−") + currency(entry.paisa()), 14, income ? colors.accent() : colors.expense(), true);
         value.setMaxWidth(dp(146));
         card.addView(value);
         card.setOnClickListener(v -> entryEditor(entry, null));
@@ -340,18 +343,18 @@ public final class MainActivity extends Activity {
     private void insights() {
         heading(content, "Insights", null, null, 0);
         LinearLayout period = row();
-        period.setBackground(shape(WHITE, 15));
+        period.setBackground(shape(colors.surface(), 15));
         period.addView(iconButton("back", "Previous month", () -> {
             month = month.minusMonths(1);
             render();
-        }, WHITE, GREEN));
-        TextView display = text(month.format(MONTH), 16, INK, true);
+        }, colors.surface(), colors.accent()));
+        TextView display = text(month.format(MONTH), 16, colors.ink(), true);
         display.setGravity(Gravity.CENTER);
         period.addView(display, new LinearLayout.LayoutParams(0, -2, 1));
         LinearLayout next = iconButton("chevron", "Next month", () -> {
             month = month.plusMonths(1);
             render();
-        }, WHITE, GREEN);
+        }, colors.surface(), colors.accent());
         if (!month.isBefore(YearMonth.now(NEPAL))) {
             next.setEnabled(false);
             next.setAlpha(.35f);
@@ -365,7 +368,7 @@ public final class MainActivity extends Activity {
         place(content, balanceCard(month, income, expense), 12);
 
         heading(content, "Cash flow", null, null, 22);
-        LinearLayout trend = panel(WHITE, 17, 15);
+        LinearLayout trend = panel(colors.surface(), 17, 15);
         place(content, trend, 9);
         long[] weeklyIncome = new long[5];
         long[] weeklyExpense = new long[5];
@@ -376,7 +379,7 @@ public final class MainActivity extends Activity {
             values[week] += entry.paisa();
             maximum = Math.max(maximum, values[week]);
         }
-        add(trend, "Income in green · Expenses in orange", 12, MUTED, false, 0);
+        add(trend, "Income in green · Expenses in orange", 12, colors.muted(), false, 0);
         for (int i = 0; i < 5 && i * 7 < month.lengthOfMonth(); i++) {
             String label = (i * 7 + 1) + "–" + Math.min((i + 1) * 7, month.lengthOfMonth());
             LinearLayout bars = column();
@@ -384,11 +387,11 @@ public final class MainActivity extends Activity {
                 + ", expenses " + currency(weeklyExpense[i]));
             bars.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
             LinearLayout barRow = row();
-            TextView bucket = text(label, 12, MUTED, true);
+            TextView bucket = text(label, 12, colors.muted(), true);
             barRow.addView(bucket, new LinearLayout.LayoutParams(dp(49), -2));
             LinearLayout tracks = column();
-            place(tracks, bar(weeklyIncome[i], maximum, GREEN), 0);
-            place(tracks, bar(weeklyExpense[i], maximum, 0xffc26547), 4);
+            place(tracks, bar(weeklyIncome[i], maximum, colors.accent()), 0);
+            place(tracks, bar(weeklyExpense[i], maximum, colors.expense()), 4);
             barRow.addView(tracks, new LinearLayout.LayoutParams(0, -2, 1));
             bars.addView(barRow);
             place(trend, bars, 11);
@@ -405,18 +408,18 @@ public final class MainActivity extends Activity {
         }
         List<Map.Entry<Category, Long>> sorted = new ArrayList<>(categories.entrySet());
         sorted.sort(Map.Entry.<Category, Long>comparingByValue().reversed());
-        LinearLayout breakdown = panel(WHITE, 17, 15);
+        LinearLayout breakdown = panel(colors.surface(), 17, 15);
         for (Map.Entry<Category, Long> category : sorted) {
             heading(breakdown, category.getKey().label, currency(category.getValue()), null,
                 breakdown.getChildCount() == 0 ? 0 : 11);
-            place(breakdown, bar(category.getValue(), expense, GREEN), 7);
+            place(breakdown, bar(category.getValue(), expense, colors.accent()), 7);
         }
         place(content, breakdown, 9);
     }
 
     private void qrVault() {
         heading(content, "Bank QR", null, null, 0);
-        place(content, action("Add QR code", "plus", GREEN, WHITE, this::pickImage), 12);
+        place(content, action("Add QR code", "plus", colors.accent(), colors.onAccent(), this::pickImage), 12);
         List<LedgerStore.Qr> codes = store.codes();
         if (codes.isEmpty()) {
             empty(content, "qr", "No QR codes yet", "Choose a screenshot or a saved payment QR image.");
@@ -424,13 +427,17 @@ public final class MainActivity extends Activity {
         for (LedgerStore.Qr code : codes) {
             LinearLayout card = row();
             card.setPadding(dp(12), dp(11), dp(8), dp(11));
-            card.setBackground(tappable(WHITE, 17));
-            card.addView(iconBox("qr", 0xffe6efdd, GREEN, 42));
-            TextView title = text(code.label(), 16, INK, true);
-            title.setPadding(dp(12), 0, dp(5), 0);
+            card.setBackground(tappable(colors.surface(), 17));
+            card.addView(iconBox("qr", colors.tint(), colors.accent(), 42));
+            TextView title = text(code.label(), 16, colors.ink(), true);
+            title.setPadding(dp(12), 0, dp(8), 0);
+            title.setSingleLine(true);
+            title.setEllipsize(TextUtils.TruncateAt.END);
             card.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-            card.addView(iconButton("share", "Share " + code.label(), () -> shareQr(code), WHITE, GREEN));
-            card.setOnClickListener(v -> qrDetails(code));
+            LinearLayout share = compactAction("Share", "share", colors.tint(), colors.accent(), () -> shareQr(code));
+            share.setContentDescription("Share " + code.label());
+            card.addView(share, new LinearLayout.LayoutParams(-2, -2));
+            card.setOnClickListener(v -> openQrViewer(code));
             place(content, card, 10);
         }
     }
@@ -491,19 +498,19 @@ public final class MainActivity extends Activity {
 
         LinearLayout form = column();
         form.setPadding(dp(21), dp(5), dp(21), dp(12));
-        add(form, "Amount (NPR)", 13, INK, true, 12);
+        add(form, "Amount (NPR)", 13, colors.ink(), true, 12);
         EditText amount = field("e.g. 250.50", parsed.paisa() == null ? "" : decimal(parsed.paisa()),
             InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL, 22);
         form.addView(amount);
 
-        add(form, "Type", 13, INK, true, 10);
+        add(form, "Type", 13, colors.ink(), true, 10);
         RadioGroup kinds = new RadioGroup(this);
         kinds.setOrientation(RadioGroup.HORIZONTAL);
         RadioButton expenseChoice = kindButton(kinds, "Expense");
         RadioButton incomeChoice = kindButton(kinds, "Income");
         form.addView(kinds, new LinearLayout.LayoutParams(-1, -2));
 
-        add(form, "Category", 13, INK, true, 8);
+        add(form, "Category", 13, colors.ink(), true, 8);
         Spinner category = new Spinner(this, Spinner.MODE_DROPDOWN);
         form.addView(category, new LinearLayout.LayoutParams(-1, -2));
         List<Category> available = new ArrayList<>();
@@ -515,9 +522,9 @@ public final class MainActivity extends Activity {
             setCategories(category, available, selectedKind(kinds, expenseChoice, incomeChoice), selected);
         });
 
-        add(form, "Date", 13, INK, true, 11);
+        add(form, "Date", 13, colors.ink(), true, 11);
         LocalDate[] day = {editing ? LocalDate.parse(existing.day()) : LocalDate.now(NEPAL)};
-        TextView date = text(day[0].format(DAY), 16, GREEN, true);
+        TextView date = text(day[0].format(DAY), 16, colors.accent(), true);
         date.setGravity(Gravity.CENTER_VERTICAL);
         date.setMinHeight(dp(45));
         date.setOnClickListener(v -> new DatePickerDialog(this,
@@ -527,7 +534,7 @@ public final class MainActivity extends Activity {
             }, day[0].getYear(), day[0].getMonthValue() - 1, day[0].getDayOfMonth()).show());
         form.addView(date);
 
-        add(form, fromVoice ? "Transcript / note" : "Note", 13, INK, true, 8);
+        add(form, fromVoice ? "Transcript / note" : "Note", 13, colors.ink(), true, 8);
         String oldNote = editing ? existing.note() : fromVoice ? transcript : "";
         EditText note = field("Optional", oldNote, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE, 500);
         note.setMaxLines(3);
@@ -536,7 +543,7 @@ public final class MainActivity extends Activity {
         CheckBox learnWord = new CheckBox(this);
         learnWord.setText(R.string.remember_word);
         if (fromVoice) {
-            place(form, action("Recheck edited transcript", null, 0xffe8f0e4, GREEN, () -> {
+            place(form, action("Recheck edited transcript", null, colors.tint(), colors.accent(), () -> {
                 String revised = note.getText().toString();
                 TransactionParser.Draft updated = TransactionParser.parse(revised, preferences);
                 amount.setText(updated.paisa() == null ? "" : decimal(updated.paisa()));
@@ -610,7 +617,7 @@ public final class MainActivity extends Activity {
         RadioButton choice = new RadioButton(this);
         choice.setId(View.generateViewId());
         choice.setText(label);
-        choice.setTextColor(INK);
+        choice.setTextColor(colors.ink());
         choice.setMinimumHeight(dp(48));
         group.addView(choice, new RadioGroup.LayoutParams(0, -2, 1));
         return choice;
@@ -640,6 +647,24 @@ public final class MainActivity extends Activity {
     }
 
     private void settings() {
+        Appearance[] options = Appearance.values();
+        String[] labels = java.util.Arrays.stream(options).map(option -> option.label).toArray(String[]::new);
+        new AlertDialog.Builder(this).setTitle("Appearance")
+            .setSingleChoiceItems(labels, appearance.ordinal(), (dialog, index) -> {
+                Appearance selected = options[index];
+                dialog.dismiss();
+                if (selected != appearance) {
+                    getSharedPreferences(APPEARANCE_PREFS, MODE_PRIVATE)
+                        .edit().putString(THEME_KEY, selected.name()).apply();
+                    recreate();
+                }
+            })
+            .setNeutralButton("Voice feedback", (dialog, button) -> voiceFeedback())
+            .setPositiveButton("Done", null)
+            .show();
+    }
+
+    private void voiceFeedback() {
         int learned = store.preferences().size();
         int words = store.corrections().size();
         new AlertDialog.Builder(this).setTitle("Voice feedback")
@@ -782,27 +807,88 @@ public final class MainActivity extends Activity {
         return new File(new File(getFilesDir(), "bank-qr"), code.file());
     }
 
-    private void qrDetails(LedgerStore.Qr code) {
-        LinearLayout body = column();
-        body.setPadding(dp(17), 0, dp(17), dp(12));
-        ImageView image = new ImageView(this);
-        image.setImageURI(Uri.fromFile(qrFile(code)));
-        image.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        image.setContentDescription("Payment QR image for " + code.label());
-        body.addView(image, new LinearLayout.LayoutParams(-1, dp(280)));
-        place(body, action("Rename", null, 0xffe9f0e6, GREEN, () -> nameQr(null, code)), 8);
-        new AlertDialog.Builder(this).setTitle(code.label()).setView(body)
-            .setPositiveButton("Share", (dialog, button) -> shareQr(code))
-            .setNeutralButton("Delete", (dialog, button) -> confirm("Delete this QR code?", "Delete", () -> {
-                File file = qrFile(code);
-                if (file.exists() && !file.delete()) {
+    private void openQrViewer(LedgerStore.Qr code) {
+        File file = qrFile(code);
+        Bitmap bitmap = file.isFile() ? QrImages.loadForPreview(file) : null;
+        if (bitmap == null) {
+            toast("This QR image is unavailable.");
+            return;
+        }
+        int ink = 0xff182c25;
+        int muted = 0xff53665e;
+        int accent = 0xff14523f;
+        int tint = 0xffe8f1eb;
+        int danger = 0xffa04029;
+        int dangerTint = 0xfffaeae3;
+
+        Dialog dialog = new Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+        LinearLayout page = column();
+        page.setBackgroundColor(Color.WHITE);
+        page.setPadding(dp(14), dp(8), dp(14), dp(12));
+
+        LinearLayout top = row();
+        top.setMinimumHeight(dp(48));
+        TextView title = text(code.label(), 18, ink, true);
+        title.setSingleLine(true);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        top.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        top.addView(iconButton("close", "Close QR viewer", dialog::dismiss, tint, ink));
+        page.addView(top, new LinearLayout.LayoutParams(-1, -2));
+
+        ZoomableQRView qr = new ZoomableQRView(this);
+        qr.setImageBitmap(bitmap);
+        LinearLayout.LayoutParams qrParams = new LinearLayout.LayoutParams(-1, 0, 1f);
+        qrParams.topMargin = dp(4);
+        page.addView(qr, qrParams);
+
+        TextView hint = text("Pinch to zoom · Double-tap to enlarge", 12, muted, false);
+        hint.setGravity(Gravity.CENTER);
+        page.addView(hint, new LinearLayout.LayoutParams(-1, -2));
+
+        place(page, action("Share QR", "share", accent, Color.WHITE, () -> shareQr(code)), 10);
+
+        LinearLayout secondary = row();
+        LinearLayout rename = action("Rename", "edit", tint, ink, () -> {
+            dialog.dismiss();
+            nameQr(null, code);
+        });
+        LinearLayout delete = action("Delete", "trash", dangerTint, danger, () ->
+            confirm("Delete this QR code?", "Delete", () -> {
+                File target = qrFile(code);
+                if (target.exists() && !target.delete()) {
                     toast("Could not delete the QR image.");
                     return;
                 }
                 store.deleteQr(code.id());
+                dialog.dismiss();
                 render();
-            }))
-            .setNegativeButton("Close", null).show();
+            }));
+        LinearLayout.LayoutParams renameParams = new LinearLayout.LayoutParams(0, -2, 1f);
+        secondary.addView(rename, renameParams);
+        LinearLayout.LayoutParams deleteParams = new LinearLayout.LayoutParams(0, -2, 1f);
+        deleteParams.leftMargin = dp(8);
+        secondary.addView(delete, deleteParams);
+        place(page, secondary, 8);
+
+        dialog.setContentView(page);
+        dialog.setOnShowListener(ignored -> {
+            Window window = dialog.getWindow();
+            if (window == null) return;
+            window.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT);
+            window.setBackgroundDrawable(new ColorDrawable(Color.WHITE));
+            window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN
+                | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            WindowManager.LayoutParams attributes = window.getAttributes();
+            attributes.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_FULL;
+            window.setAttributes(attributes);
+            window.setNavigationBarColor(Color.WHITE);
+            window.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        });
+        dialog.setOnDismissListener(ignored -> {
+            qr.setImageDrawable(null);
+            if (!bitmap.isRecycled()) bitmap.recycle();
+        });
+        dialog.show();
     }
 
     private void shareQr(LedgerStore.Qr code) {
@@ -811,13 +897,20 @@ public final class MainActivity extends Activity {
             toast("This QR image is unavailable.");
             return;
         }
-        Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".qr", file);
-        Intent share = new Intent(Intent.ACTION_SEND);
-        share.setType("image/png");
-        share.putExtra(Intent.EXTRA_STREAM, uri);
-        share.setClipData(ClipData.newRawUri(code.label(), uri));
-        share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        startActivity(Intent.createChooser(share, "Share " + code.label()));
+        try {
+            Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".qr", file);
+            Intent share = new Intent(Intent.ACTION_SEND);
+            share.setType("image/png");
+            share.putExtra(Intent.EXTRA_STREAM, uri);
+            share.putExtra(Intent.EXTRA_SUBJECT, code.label());
+            share.setClipData(ClipData.newRawUri(code.label(), uri));
+            share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            Intent chooser = Intent.createChooser(share, "Share " + code.label());
+            chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(chooser);
+        } catch (RuntimeException error) {
+            toast("No app available to share this QR image.");
+        }
     }
 
     private void confirm(String title, String action, Runnable task) {
@@ -846,7 +939,7 @@ public final class MainActivity extends Activity {
 
     private LinearLayout metric(String label, long paisa, int accent) {
         LinearLayout metric = column();
-        add(metric, label, 12, MUTED, false, 0);
+        add(metric, label, 12, colors.muted(), false, 0);
         TextView number = add(metric, currency(paisa), 17, accent, true, 3);
         number.setMaxLines(1);
         number.setAutoSizeTextTypeUniformWithConfiguration(10, 17, 1, TypedValue.COMPLEX_UNIT_SP);
@@ -855,7 +948,7 @@ public final class MainActivity extends Activity {
 
     private View bar(long value, long maximum, int fill) {
         LinearLayout track = row();
-        track.setBackground(shape(0xffebefea, 4));
+        track.setBackground(shape(colors.tint(), 4));
         track.setWeightSum(1);
         if (value > 0) {
             View segment = new View(this);
@@ -867,24 +960,24 @@ public final class MainActivity extends Activity {
     }
 
     private void empty(LinearLayout parent, String icon, String title, String subtitle) {
-        LinearLayout card = panel(WHITE, 17, 15);
-        card.addView(iconBox(icon, 0xffe6efdd, GREEN, 35));
-        add(card, title, 16, INK, true, 8);
-        add(card, subtitle, 13, MUTED, false, 4);
+        LinearLayout card = panel(colors.surface(), 17, 15);
+        card.addView(iconBox(icon, colors.tint(), colors.accent(), 35));
+        add(card, title, 16, colors.ink(), true, 8);
+        add(card, subtitle, 13, colors.muted(), false, 4);
         place(parent, card, 10);
     }
 
     private void heading(LinearLayout parent, String title, String trailing, Runnable click, int margin) {
         LinearLayout heading = row();
-        TextView label = text(title, parent == content ? 22 : 14, INK, true);
+        TextView label = text(title, parent == content ? 22 : 14, colors.ink(), true);
         heading.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
         if (trailing != null) {
-            TextView end = text(trailing, 13, GREEN, true);
+            TextView end = text(trailing, 13, colors.accent(), true);
             if (click != null) {
                 end.setGravity(Gravity.CENTER_VERTICAL);
                 end.setMinimumHeight(dp(44));
                 end.setPadding(dp(8), 0, dp(3), 0);
-                end.setBackground(tappable(PAPER, 10));
+                end.setBackground(tappable(colors.page(), 10));
                 end.setOnClickListener(v -> click.run());
             }
             heading.addView(end);
@@ -895,8 +988,8 @@ public final class MainActivity extends Activity {
     private EditText field(String hint, String value, int input, int length) {
         EditText field = new EditText(this);
         field.setTextSize(16);
-        field.setTextColor(INK);
-        field.setHintTextColor(MUTED);
+        field.setTextColor(colors.ink());
+        field.setHintTextColor(colors.muted());
         field.setHint(hint);
         field.setInputType(input);
         field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(length)});
@@ -941,6 +1034,24 @@ public final class MainActivity extends Activity {
         return button;
     }
 
+    private LinearLayout compactAction(String label, String icon, int fill, int foreground, Runnable click) {
+        LinearLayout button = row();
+        button.setGravity(Gravity.CENTER);
+        button.setMinimumHeight(dp(40));
+        button.setPadding(dp(11), 0, dp(11), 0);
+        button.setBackground(tappable(fill, 12));
+        if (icon != null) {
+            LinearLayout.LayoutParams iconParams = new LinearLayout.LayoutParams(dp(17), dp(17));
+            iconParams.rightMargin = dp(5);
+            button.addView(new Mark(this, icon, foreground), iconParams);
+        }
+        button.addView(text(label, 13, foreground, true));
+        button.setContentDescription(label);
+        button.setFocusable(true);
+        button.setOnClickListener(v -> click.run());
+        return button;
+    }
+
     private LinearLayout iconBox(String icon, int fill, int foreground, int size) {
         LinearLayout box = row();
         box.setGravity(Gravity.CENTER);
@@ -953,7 +1064,7 @@ public final class MainActivity extends Activity {
     private LinearLayout panel(int fill, int radius, int padding) {
         LinearLayout panel = column();
         GradientDrawable surface = shape(fill, radius);
-        if (fill == WHITE) surface.setStroke(dp(1), BORDER);
+        if (fill == colors.surface()) surface.setStroke(dp(1), colors.border());
         panel.setBackground(surface);
         panel.setPadding(dp(padding), dp(padding), dp(padding), dp(padding));
         return panel;
@@ -1000,8 +1111,8 @@ public final class MainActivity extends Activity {
     }
 
     private RippleDrawable tappable(int fill, int radius) {
-        return new RippleDrawable(ColorStateList.valueOf(0x2814604d),
-            shape(fill, radius), shape(WHITE, radius));
+        return new RippleDrawable(ColorStateList.valueOf((colors.accent() & 0x00ffffff) | 0x28000000),
+            shape(fill, radius), shape(colors.surface(), radius));
     }
 
     private int dp(float amount) {

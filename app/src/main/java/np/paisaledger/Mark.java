@@ -21,6 +21,11 @@ final class Mark extends View {
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
     }
 
+    void setColor(int color) {
+        pen.setColor(color);
+        invalidate();
+    }
+
     @Override protected void onDraw(Canvas canvas) {
         float side = Math.min(getWidth(), getHeight());
         canvas.save();
@@ -76,6 +81,21 @@ final class Mark extends View {
                 line(canvas, 12, 16, 12, 4, 8, 8);
                 line(canvas, 12, 4, 16, 8);
                 line(canvas, 5, 13, 5, 20, 19, 20, 19, 13);
+            }
+            case "close" -> {
+                line(canvas, 6, 6, 18, 18);
+                line(canvas, 18, 6, 6, 18);
+            }
+            case "edit" -> {
+                line(canvas, 4, 20, 8, 19, 19, 8, 16, 5, 5, 16, 4, 20);
+                line(canvas, 14, 7, 17, 10);
+            }
+            case "trash" -> {
+                line(canvas, 5, 7, 19, 7);
+                line(canvas, 9, 7, 10, 4, 14, 4, 15, 7);
+                line(canvas, 7, 7, 8, 20, 16, 20, 17, 7);
+                line(canvas, 10, 11, 10.5f, 17);
+                line(canvas, 14, 11, 13.5f, 17);
             }
             case "settings" -> {
                 canvas.drawCircle(12, 12, 2.5f, pen);
