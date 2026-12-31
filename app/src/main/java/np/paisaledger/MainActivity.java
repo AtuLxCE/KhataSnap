@@ -33,6 +33,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.animation.PathInterpolator;
 import android.widget.ArrayAdapter;
 import android.widget.CheckBox;
@@ -71,6 +72,7 @@ import java.util.concurrent.Executors;
 public final class MainActivity extends Activity {
     private static final String APPEARANCE_PREFS = "appearance";
     private static final String THEME_KEY = "theme";
+    private static final String HIDDEN_FIGURE = "××××";
     private static final int MIC_REQUEST = 10;
     private static final int IMAGE_REQUEST = 11;
     private static final ZoneId NEPAL = ZoneId.of("Asia/Kathmandu");
@@ -99,6 +101,8 @@ public final class MainActivity extends Activity {
     private GlassTabs glassTabs;
     private Appearance appearance;
     private Appearance.Palette colors;
+    private View figuresToggle;
+    private boolean figuresVisible;
     private File pendingQr;
     private boolean qrBusy;
     private boolean foreground;
@@ -253,6 +257,7 @@ public final class MainActivity extends Activity {
         int offset = tabOffsets[tab.ordinal()];
         incoming.post(() -> incoming.scrollTo(0, offset));
         glassTabs.setBackdrop(pageHost);
+        figuresToggle = null;
         switch (tab) {
             case HOME -> home();
             case ACTIVITY -> activity();
@@ -338,19 +343,20 @@ public final class MainActivity extends Activity {
 
     private LinearLayout balanceCard(YearMonth period, long income, long expense) {
         LinearLayout card = column();
-        add(card, "Net balance · " + period.format(MONTH), 16, colors.muted(), false, 0);
+        figureHeading(card, "Net balance · " + period.format(MONTH), 0);
         LinearLayout amount = row();
         amount.setGravity(Gravity.BOTTOM);
         TextView prefix = text("NPR", 20, colors.muted(), true);
         prefix.setPadding(0, 0, dp(10), dp(8));
         amount.addView(prefix);
-        String formatted = currency(income - expense).substring(4);
+        String formatted = figuresVisible ? currency(income - expense).substring(4) : HIDDEN_FIGURE;
         SpannableString styled = new SpannableString(formatted);
         int point = formatted.indexOf('.');
         if (point >= 0) styled.setSpan(new ForegroundColorSpan(colors.muted()), point, formatted.length(),
             Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         TextView balance = text(formatted, 60, colors.ink(), true);
         balance.setText(styled);
+        balance.setContentDescription(figuresVisible ? currency(income - expense) : "Net balance hidden");
         balance.setLetterSpacing(-.05f);
         balance.setSingleLine(true);
         balance.setAutoSizeTextTypeUniformWithConfiguration(28, 60, 1, TypedValue.COMPLEX_UNIT_SP);
@@ -373,6 +379,7 @@ public final class MainActivity extends Activity {
 
     private void activity() {
         screenTitle("Activity", "Add entry", () -> entryEditor(null, null), true);
+        LinearLayout controls = row();
         LinearLayout filters = row();
         filters.setPadding(dp(4), dp(4), dp(4), dp(4));
         filters.setBackground(shape(colors.tint(), 28));
@@ -390,7 +397,11 @@ public final class MainActivity extends Activity {
             item.setMinimumHeight(dp(44));
             filters.addView(item, parameters);
         }
-        place(content, filters, 28);
+        controls.addView(filters, new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout.LayoutParams toggleParams = new LinearLayout.LayoutParams(dp(48), dp(48));
+        toggleParams.setMarginStart(dp(8));
+        controls.addView(figureToggle(), toggleParams);
+        place(content, controls, 28);
 
         List<LedgerStore.Entry> entries = store.entries(null, null, 0);
         Map<String, Long> dayNets = new java.util.HashMap<>();
@@ -413,8 +424,9 @@ public final class MainActivity extends Activity {
                 date.setSingleLine(true);
                 date.setEllipsize(TextUtils.TruncateAt.END);
                 day.addView(date, new LinearLayout.LayoutParams(0, -2, 1));
-                TextView dayTotal = text((net >= 0 ? "+" : "−") + currency(Math.abs(net)),
-                    14, colors.muted(), false);
+                String dayAmount = figuresVisible ? (net >= 0 ? "+" : "−") + currency(Math.abs(net)) : HIDDEN_FIGURE;
+                TextView dayTotal = text(dayAmount, 14, colors.muted(), false);
+                if (!figuresVisible) dayTotal.setContentDescription("Daily total hidden");
                 dayTotal.setPadding(dp(8), 0, 0, 0);
                 day.addView(dayTotal);
                 place(content, day, 32);
@@ -459,12 +471,14 @@ public final class MainActivity extends Activity {
         String detail = tab == Tab.ACTIVITY ? (income ? "Income" : "Expense") : date;
         add(words, hasNote ? entry.category().label + " · " + detail : detail, 14, colors.muted(), false, 4);
         card.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView value = text((income ? "+" : "−") + currency(entry.paisa()).substring(4), 18,
+        String amount = figuresVisible ? (income ? "+" : "−") + currency(entry.paisa()).substring(4) : HIDDEN_FIGURE;
+        TextView value = text(amount, 18,
             income ? colors.accent() : colors.ink(), true);
         value.setMaxWidth(dp(138));
         value.setSingleLine(true);
         value.setAutoSizeTextTypeUniformWithConfiguration(12, 18, 1, TypedValue.COMPLEX_UNIT_SP);
-        value.setContentDescription((income ? "Income " : "Expense ") + currency(entry.paisa()));
+        value.setContentDescription(figuresVisible
+            ? (income ? "Income " : "Expense ") + currency(entry.paisa()) : "Transaction amount hidden");
         card.addView(value);
         card.setOnClickListener(v -> entryEditor(entry, null));
         return card;
@@ -496,11 +510,13 @@ public final class MainActivity extends Activity {
         List<LedgerStore.Entry> records = monthEntries(month);
         long income = total(records, Kind.INCOME);
         long expense = total(records, Kind.EXPENSE);
-        add(content, "You kept", 16, colors.muted(), false, 32);
-        TextView kept = add(content, currency(income - expense), 36, colors.ink(), true, 8);
+        figureHeading(content, "You kept", 32);
+        TextView kept = add(content, figure(income - expense), 36, colors.ink(), true, 8);
+        if (!figuresVisible) kept.setContentDescription("Savings amount hidden");
         kept.setSingleLine(true);
         kept.setAutoSizeTextTypeUniformWithConfiguration(22, 36, 1, TypedValue.COMPLEX_UNIT_SP);
-        String savings = income > 0 ? "That's " + Math.round((income - expense) * 100.0 / income)
+        String savings = !figuresVisible ? "Savings rate hidden" : income > 0
+            ? "That's " + Math.round((income - expense) * 100.0 / income)
             + "% of your income this month." : "Add income to see your savings rate.";
         add(content, savings, 16, colors.muted(), false, 8);
         LinearLayout summary = row();
@@ -515,18 +531,9 @@ public final class MainActivity extends Activity {
         place(content, summary, 24);
 
         heading(content, "Cash flow", "By days of month", null, 40);
-        long[] weeklyIncome = new long[5];
-        long[] weeklyExpense = new long[5];
-        for (LedgerStore.Entry entry : records) {
-            int week = (LocalDate.parse(entry.day()).getDayOfMonth() - 1) / 7;
-            long[] values = entry.kind() == Kind.INCOME ? weeklyIncome : weeklyExpense;
-            values[week] += entry.paisa();
-        }
-        CashFlowChart chart = new CashFlowChart(this, colors, regularFont,
-            weeklyIncome, weeklyExpense, month.lengthOfMonth());
         LinearLayout.LayoutParams chartParams = new LinearLayout.LayoutParams(-1, dp(210));
         chartParams.topMargin = dp(16);
-        content.addView(chart, chartParams);
+        content.addView(figuresVisible ? cashFlowChart(records) : hiddenCashFlow(), chartParams);
 
         heading(content, "Spending by category", null, null, 36);
         if (expense == 0) {
@@ -538,15 +545,35 @@ public final class MainActivity extends Activity {
             if (entry.kind() == Kind.EXPENSE) categories.merge(entry.category(), entry.paisa(), Long::sum);
         }
         List<Map.Entry<Category, Long>> sorted = new ArrayList<>(categories.entrySet());
-        sorted.sort(Map.Entry.<Category, Long>comparingByValue().reversed());
+        if (figuresVisible) sorted.sort(Map.Entry.<Category, Long>comparingByValue().reversed());
         LinearLayout breakdown = column();
         for (Map.Entry<Category, Long> category : sorted) {
-            long percent = Math.round(category.getValue() * 100.0 / expense);
-            heading(breakdown, category.getKey().label + " · " + percent + "%",
-                currency(category.getValue()), null, breakdown.getChildCount() == 0 ? 0 : 24);
-            place(breakdown, bar(category.getValue(), expense, colors.ink()), 12);
+            String title = category.getKey().label;
+            long value = category.getValue();
+            if (figuresVisible) title += " · " + Math.round(value * 100.0 / expense) + "%";
+            heading(breakdown, title, figure(value), null, breakdown.getChildCount() == 0 ? 0 : 24);
+            place(breakdown, bar(figuresVisible ? value : 0, expense, colors.ink()), 12);
         }
         place(content, breakdown, 20);
+    }
+
+    private View cashFlowChart(List<LedgerStore.Entry> records) {
+        long[] weeklyIncome = new long[5];
+        long[] weeklyExpense = new long[5];
+        for (LedgerStore.Entry entry : records) {
+            int week = (LocalDate.parse(entry.day()).getDayOfMonth() - 1) / 7;
+            long[] values = entry.kind() == Kind.INCOME ? weeklyIncome : weeklyExpense;
+            values[week] += entry.paisa();
+        }
+        return new CashFlowChart(this, colors, regularFont,
+            weeklyIncome, weeklyExpense, month.lengthOfMonth());
+    }
+
+    private View hiddenCashFlow() {
+        TextView hidden = text("Cash flow figures hidden", 14, colors.muted(), false);
+        hidden.setGravity(Gravity.CENTER);
+        hidden.setBackground(shape(colors.tint(), 16));
+        return hidden;
     }
 
     private void qrVault() {
@@ -1198,6 +1225,38 @@ public final class MainActivity extends Activity {
             paisa % 100 == 0 ? (Object) (paisa / 100) : java.math.BigDecimal.valueOf(paisa, 2));
     }
 
+    private String figure(long paisa) {
+        return figuresVisible ? currency(paisa) : HIDDEN_FIGURE;
+    }
+
+    private void figureHeading(LinearLayout parent, String label, int margin) {
+        LinearLayout heading = row();
+        heading.addView(text(label, 16, colors.muted(), false), new LinearLayout.LayoutParams(0, -2, 1));
+        heading.addView(figureToggle());
+        place(parent, heading, margin);
+    }
+
+    private View figureToggle() {
+        LinearLayout button = iconButton(figuresVisible ? "eye" : "eye-off",
+            figuresVisible ? "Hide financial figures" : "Show financial figures",
+            this::toggleFigures, colors.tint(), colors.muted());
+        figuresToggle = button;
+        return button;
+    }
+
+    private void toggleFigures() {
+        boolean keyboardFocused = figuresToggle.isFocused();
+        boolean accessibilityFocused = figuresToggle.createAccessibilityNodeInfo().isAccessibilityFocused();
+        figuresVisible = !figuresVisible;
+        tabOffsets[tab.ordinal()] = tabScroll.getScrollY();
+        showTabContent(0);
+        View button = figuresToggle;
+        if (keyboardFocused) button.requestFocus();
+        if (accessibilityFocused) {
+            button.post(() -> button.performAccessibilityAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null));
+        }
+    }
+
     private LinearLayout metric(String label, long paisa, int accent) {
         LinearLayout metric = column();
         LinearLayout caption = row();
@@ -1208,7 +1267,8 @@ public final class MainActivity extends Activity {
         caption.addView(dot, dotParams);
         caption.addView(text(label, 14, colors.muted(), false));
         metric.addView(caption);
-        TextView number = add(metric, currency(paisa), 20, colors.ink(), true, 6);
+        TextView number = add(metric, figure(paisa), 20, colors.ink(), true, 6);
+        if (!figuresVisible) number.setContentDescription(label + " total hidden");
         number.setMaxLines(1);
         number.setAutoSizeTextTypeUniformWithConfiguration(12, 20, 1, TypedValue.COMPLEX_UNIT_SP);
         return metric;

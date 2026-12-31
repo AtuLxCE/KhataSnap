@@ -3,6 +3,7 @@ package np.paisaledger;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.drawable.Drawable;
 import android.view.View;
 
@@ -11,6 +12,7 @@ final class Mark extends View {
     private final String icon;
     private final Paint pen = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Drawable settingsGear;
+    private final Path eye = new Path();
 
     Mark(Context context, String icon, int color) {
         super(context);
@@ -94,6 +96,16 @@ final class Mark extends View {
                 canvas.drawCircle(12, 12, 8, pen);
                 pen.setStyle(Paint.Style.STROKE);
                 canvas.restore();
+            }
+            case "eye", "eye-off" -> {
+                eye.rewind();
+                eye.moveTo(2, 12);
+                eye.cubicTo(7, 4, 17, 4, 22, 12);
+                eye.cubicTo(17, 20, 7, 20, 2, 12);
+                eye.close();
+                canvas.drawPath(eye, pen);
+                canvas.drawCircle(12, 12, 2.75f, pen);
+                if ("eye-off".equals(icon)) line(canvas, 4, 4, 20, 20);
             }
             case "expense" -> {
                 line(canvas, 7, 17, 17, 7, 10, 7);
